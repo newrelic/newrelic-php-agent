@@ -89,6 +89,42 @@
  */
 #define NR_PHP_FRANKENPHP_BOOTSTRAP_TXN_NAME "frankenphp/worker/bootstrap"
 
+/*
+ * The parts of the warning logged, once per worker lifetime, when the gate
+ * records no worker request transactions. Which parts a warning has depends
+ * on why the version is unsupported:
+ *
+ *   FrankenPHP '<version>' + LOG_UNSUPPORTED + LOG_WITH_SETTING + <setting>
+ *     + LOG_NO_TRANSACTIONS + LOG_FORCE_HINT
+ *       a version from v1.2.4 to v1.11.1
+ *   FrankenPHP '<version>' + LOG_UNREADABLE + ... (the same)
+ *       a version that isn't X.Y.Z: a source build reports dev, and a static
+ *       build without a version reports a git SHA
+ *       https://github.com/php/frankenphp/blob/v1.11.2/frankenphp.h#L9-L11
+ *       https://github.com/php/frankenphp/blob/v1.11.2/build-static.sh#L82-L84
+ *   LOG_NO_VERSION + LOG_WITH_SETTING + <setting> + LOG_NO_TRANSACTIONS
+ *     + LOG_FORCE_HINT
+ *       no version, or an empty one
+ *   FrankenPHP '<version>' + LOG_BELOW_FLOOR + LOG_NO_TRANSACTIONS
+ *       a version below v1.2.4, which the setting force doesn't help, so no
+ *       setting and no hint
+ */
+#define NR_PHP_FRANKENPHP_LOG_UNSUPPORTED " isn't supported in worker mode"
+#define NR_PHP_FRANKENPHP_LOG_UNREADABLE \
+  " can't be read as X.Y.Z and" NR_PHP_FRANKENPHP_LOG_UNSUPPORTED
+#define NR_PHP_FRANKENPHP_LOG_NO_VERSION \
+  "FrankenPHP, with no version reported," NR_PHP_FRANKENPHP_LOG_UNSUPPORTED
+#define NR_PHP_FRANKENPHP_LOG_BELOW_FLOOR \
+  " is below v1.2.4, which worker mode can't instrument at all"
+#define NR_PHP_FRANKENPHP_LOG_WITH_SETTING \
+  " with " NR_PHP_FRANKENPHP_INI_WORKER_MODE "="
+#define NR_PHP_FRANKENPHP_LOG_NO_TRANSACTIONS \
+  ", so the agent records no worker request transactions in this worker " \
+  "lifetime"
+#define NR_PHP_FRANKENPHP_LOG_FORCE_HINT \
+  "; set " NR_PHP_FRANKENPHP_INI_WORKER_MODE \
+  "=force to instrument it anyway, which isn't supported"
+
 typedef struct {
   int major;
   int minor;

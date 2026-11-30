@@ -828,19 +828,60 @@ static size_t log_count(const char* text) {
 /* An INI line that sets the worker mode setting. */
 #define WORKER_MODE_INI(value) NR_PHP_FRANKENPHP_INI_WORKER_MODE "=" value "\n"
 
+/* Why a FrankenPHP version is unsupported, which the warning's text follows. */
+typedef enum {
+  UNSUPPORTED_IN_RANGE,   /* v1.2.4 to v1.11.1: force would instrument it */
+  UNSUPPORTED_UNREADABLE, /* not X.Y.Z: force would instrument it */
+  UNSUPPORTED_NO_VERSION, /* NULL or empty: force would instrument it */
+  UNSUPPORTED_BELOW_FLOOR /* below v1.2.4: force doesn't help */
+} unsupported_reason_t;
+
 /*
- * Passes if the warning that a worker thread runs on a FrankenPHP version the
- * setting doesn't allow, naming the version and the setting, was logged the
- * given number of times.
+ * The warning that a worker thread runs on a FrankenPHP version the setting
+ * doesn't allow. The version is the one as read, and is ignored when the
+ * reason is that there is none. The setting is ignored below the floor.
+ */
+static char* unsupported_warning_text(unsupported_reason_t reason,
+                                      const char* version,
+                                      const char* setting) {
+  switch (reason) {
+    case UNSUPPORTED_IN_RANGE:
+      return nr_formatf("FrankenPHP '%s'" NR_PHP_FRANKENPHP_LOG_UNSUPPORTED
+                            NR_PHP_FRANKENPHP_LOG_WITH_SETTING
+                        "%s" NR_PHP_FRANKENPHP_LOG_NO_TRANSACTIONS
+                            NR_PHP_FRANKENPHP_LOG_FORCE_HINT,
+                        version, setting);
+    case UNSUPPORTED_UNREADABLE:
+      return nr_formatf("FrankenPHP '%s'" NR_PHP_FRANKENPHP_LOG_UNREADABLE
+                            NR_PHP_FRANKENPHP_LOG_WITH_SETTING
+                        "%s" NR_PHP_FRANKENPHP_LOG_NO_TRANSACTIONS
+                            NR_PHP_FRANKENPHP_LOG_FORCE_HINT,
+                        version, setting);
+    case UNSUPPORTED_NO_VERSION:
+      return nr_formatf(NR_PHP_FRANKENPHP_LOG_NO_VERSION
+                            NR_PHP_FRANKENPHP_LOG_WITH_SETTING
+                        "%s" NR_PHP_FRANKENPHP_LOG_NO_TRANSACTIONS
+                            NR_PHP_FRANKENPHP_LOG_FORCE_HINT,
+                        setting);
+    case UNSUPPORTED_BELOW_FLOOR:
+      return nr_formatf("FrankenPHP '%s'" NR_PHP_FRANKENPHP_LOG_BELOW_FLOOR
+                            NR_PHP_FRANKENPHP_LOG_NO_TRANSACTIONS,
+                        version);
+  }
+
+  return nr_strdup("");
+}
+
+/*
+ * Passes if the warning for the reason was logged the given number of times,
+ * in whole.
  */
 static void pass_if_unsupported_warnings(const char* msg,
                                          size_t expected,
+                                         unsupported_reason_t reason,
                                          const char* version,
                                          const char* setting) {
-  char* warning = nr_formatf(
-      "FrankenPHP '%s' isn't supported in worker mode "
-      "with " NR_PHP_FRANKENPHP_INI_WORKER_MODE "=%s",
-      version, setting);
+  char* warning = unsupported_warning_text(reason, version, setting);
 
   tlib_pass_if_size_t_equal(msg, expected, log_count(warning));
   nr_free(warning);
@@ -3753,6 +3794,7 @@ typedef struct {
   const char* version;
   const char* ini;
   const char* setting;
+  unsupported_reason_t reason;
   const char* metric;
 } unsupported_case_t;
 
@@ -3767,16 +3809,18 @@ typedef struct {
  */
 static void test_unsupported_version(void) {
   static const unsupported_case_t cases[] = {
-      {"v1.11.1", "", "auto", UNSUPPORTED_METRIC_1_11_1},
-      {"dev", "", "auto", NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "dev"},
-      {"v1.2.3", WORKER_MODE_INI("force"), "force",
+      {"v1.11.1", "", "auto", UNSUPPORTED_IN_RANGE,
+       UNSUPPORTED_METRIC_1_11_1},
+      {"dev", "", "auto", UNSUPPORTED_UNREADABLE,
+       NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "dev"},
+      {"v1.2.3", WORKER_MODE_INI("force"), "force", UNSUPPORTED_BELOW_FLOOR,
        NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "1.2.3"},
       /*
        * The patch doesn't fit in an int, so the version is unknown, but its
        * first 16 bytes parse as a supported release. The mode comes from the
        * version as read; only the metric's text is cut.
        */
-      {"v1.11.20000000000", "", "auto",
+      {"v1.11.20000000000", "", "auto", UNSUPPORTED_UNREADABLE,
        NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "v1.11.2000000000"},
   };
   size_t trampolines = 0;
@@ -3817,7 +3861,8 @@ static void test_unsupported_version(void) {
     tlib_pass_if_true(msg, wraprec_has_custom_handlers(wraprec_of("$cb")),
                       "no wraprec with custom handlers");
     snprintf(msg, sizeof(msg), "unsupported %s: the warning, once", version);
-    pass_if_unsupported_warnings(msg, 1, version, cases[i].setting);
+    pass_if_unsupported_warnings(msg, 1, cases[i].reason, version,
+                                 cases[i].setting);
 
     request_end();
     snprintf(msg, sizeof(msg), "unsupported %s: nothing more at the end",
@@ -3911,7 +3956,7 @@ static void test_unsupported_version(void) {
   request_start(FAKE_CALL);
   tlib_pass_if_null("unsupported, app unknown: no bootstrap", NRPRG(txn));
   pass_if_unsupported_warnings("unsupported, app unknown: the warning", 1,
-                               "v1.11.1", "auto");
+                               UNSUPPORTED_IN_RANGE, "v1.11.1", "auto");
   tlib_php_request_eval(two_counted_calls);
   tlib_pass_if_size_t_equal("unsupported, app unknown: nothing captured", 0,
                             captured_count);
@@ -3920,6 +3965,54 @@ static void test_unsupported_version(void) {
                     (int)nr_php_frankenphp_thread_outcome());
   request_end();
   engine_destroy();
+}
+
+/*
+ * The unsupported warning says why the version is unsupported, and names the
+ * setting force as a way to instrument it only where force helps: not below
+ * v1.2.4, which worker mode can't instrument at all.
+ */
+static void test_unsupported_warning_says_why(void) {
+  static const struct {
+    const char* label;
+    const char* version;
+    const char* ini;
+    const char* setting;
+    unsupported_reason_t reason;
+  } rows[] = {
+      {"in range, auto", "v1.11.1", "", "auto", UNSUPPORTED_IN_RANGE},
+      {"unreadable, auto", "dev", "", "auto", UNSUPPORTED_UNREADABLE},
+      {"git SHA, auto", "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567", "", "auto",
+       UNSUPPORTED_UNREADABLE},
+      {"no version, auto", NULL, "", "auto", UNSUPPORTED_NO_VERSION},
+      {"empty version, auto", "", "", "auto", UNSUPPORTED_NO_VERSION},
+      {"below the floor, auto", "v1.1.0", "", "auto", UNSUPPORTED_BELOW_FLOOR},
+      {"below the floor, force", "v1.1.0", WORKER_MODE_INI("force"), "force",
+       UNSUPPORTED_BELOW_FLOOR},
+  };
+  size_t i;
+
+  for (i = 0; i < CASE_COUNT(rows); i++) {
+    char msg[160];
+
+    engine_create_version(rows[i].ini, rows[i].version);
+    request_start(FAKE_CALL);
+    tlib_php_request_eval(two_counted_calls);
+    request_end();
+
+    snprintf(msg, sizeof(msg), "unsupported warning, %s: the text",
+             rows[i].label);
+    pass_if_unsupported_warnings(msg, 1, rows[i].reason, rows[i].version,
+                                 rows[i].setting);
+    if (UNSUPPORTED_BELOW_FLOOR == rows[i].reason) {
+      /* The text above stops where a hint would start, so check for one. */
+      snprintf(msg, sizeof(msg), "unsupported warning, %s: no force hint",
+               rows[i].label);
+      tlib_pass_if_size_t_equal(msg, 0,
+                                log_count(NR_PHP_FRANKENPHP_LOG_FORCE_HINT));
+    }
+    engine_destroy();
+  }
 }
 
 /*
@@ -4050,7 +4143,7 @@ static void test_on_means_auto(void) {
     pass_if_carries("on, v1.11.1: the unsupported metric", &captured[0],
                     UNSUPPORTED_METRIC_1_11_1);
     pass_if_unsupported_warnings("on, v1.11.1: the warning names auto", 1,
-                                 "v1.11.1", "auto");
+                                 UNSUPPORTED_IN_RANGE, "v1.11.1", "auto");
     request_end();
 
     request_start(FAKE_CALL);
@@ -4121,8 +4214,8 @@ static void test_canary_unsupported(void) {
   tlib_pass_if_null("canary, unsupported: no transaction left", NRPRG(txn));
   pass_if_php_string("canary, unsupported: the callback ran twice", "2",
                      "(string) $calls");
-  pass_if_unsupported_warnings("canary, unsupported: the warning", 1, "v1.11.1",
-                               "auto");
+  pass_if_unsupported_warnings("canary, unsupported: the warning", 1,
+                               UNSUPPORTED_IN_RANGE, "v1.11.1", "auto");
   tlib_pass_if_int_equal("canary, unsupported: the pending metrics consumed", 0,
                          (int)nr_php_frankenphp_thread_pending_metrics());
 
@@ -4840,6 +4933,7 @@ void test_main(void* p NRUNUSED) {
   test_setting_off();
   test_unsupported_failed_boot();
   test_unsupported_version();
+  test_unsupported_warning_says_why();
   test_pending_flags_cleared_at_next_rinit();
   test_force_allows_technical_floor();
   test_on_means_auto();

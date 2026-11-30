@@ -332,6 +332,52 @@ static const char* nr_php_frankenphp_setting_name(
 }
 
 /*
+ * Logs, at warning, that the agent records no worker request transactions in
+ * this worker lifetime, because the setting doesn't allow the version.
+ *
+ * The text says why the version is unsupported, and names the setting force
+ * only where force helps. It doesn't for a version below the technical floor,
+ * which worker mode can't instrument at all, under force too. The others are
+ * a version that isn't X.Y.Z, which a source build or a static build without a
+ * version reports, and a missing one. The version is as read, quoted.
+ */
+static void nr_php_frankenphp_log_unsupported(
+    nr_php_frankenphp_setting_t setting,
+    const char* version) {
+  nr_php_frankenphp_version_t parsed = {0, 0, 0};
+  const char* setting_name = nr_php_frankenphp_setting_name(setting);
+
+  if (NULL == version || '\0' == *version) {
+    nrl_warning(NRL_INIT,
+                NR_PHP_FRANKENPHP_LOG_NO_VERSION
+                NR_PHP_FRANKENPHP_LOG_WITH_SETTING NRP_FMT_UQ
+                NR_PHP_FRANKENPHP_LOG_NO_TRANSACTIONS
+                NR_PHP_FRANKENPHP_LOG_FORCE_HINT,
+                NRP_CONFIG(setting_name));
+  } else if (!nr_php_frankenphp_parse_version(version, &parsed)) {
+    nrl_warning(NRL_INIT,
+                "FrankenPHP " NRP_FMT NR_PHP_FRANKENPHP_LOG_UNREADABLE
+                NR_PHP_FRANKENPHP_LOG_WITH_SETTING NRP_FMT_UQ
+                NR_PHP_FRANKENPHP_LOG_NO_TRANSACTIONS
+                NR_PHP_FRANKENPHP_LOG_FORCE_HINT,
+                NRP_CONFIG(version), NRP_CONFIG(setting_name));
+  } else if (!nr_php_frankenphp_version_at_least(
+                 &parsed, &nr_php_frankenphp_technical_floor)) {
+    nrl_warning(NRL_INIT,
+                "FrankenPHP " NRP_FMT NR_PHP_FRANKENPHP_LOG_BELOW_FLOOR
+                NR_PHP_FRANKENPHP_LOG_NO_TRANSACTIONS,
+                NRP_CONFIG(version));
+  } else {
+    nrl_warning(NRL_INIT,
+                "FrankenPHP " NRP_FMT NR_PHP_FRANKENPHP_LOG_UNSUPPORTED
+                NR_PHP_FRANKENPHP_LOG_WITH_SETTING NRP_FMT_UQ
+                NR_PHP_FRANKENPHP_LOG_NO_TRANSACTIONS
+                NR_PHP_FRANKENPHP_LOG_FORCE_HINT,
+                NRP_CONFIG(version), NRP_CONFIG(setting_name));
+  }
+}
+
+/*
  * Decides the mode of a thread that has just become a worker thread, from the
  * setting and the version read at MINIT, and the outcome that every
  * transaction the thread sends in the worker lifetime carries, and logs what
@@ -372,14 +418,7 @@ static void nr_php_frankenphp_decide_mode(void) {
 
     case NR_PHP_FRANKENPHP_MODE_UNSUPPORTED:
       nr_php_frankenphp_thread.outcome = NR_PHP_FRANKENPHP_OUTCOME_UNSUPPORTED;
-      nrl_warning(NRL_INIT,
-                  "FrankenPHP " NRP_FMT
-                  " isn't supported in worker mode "
-                  "with " NR_PHP_FRANKENPHP_INI_WORKER_MODE "=" NRP_FMT_UQ
-                  ", so the agent records no worker request transactions in "
-                  "this worker lifetime",
-                  NRP_CONFIG(version),
-                  NRP_CONFIG(nr_php_frankenphp_setting_name(setting)));
+      nr_php_frankenphp_log_unsupported(setting, version);
       break;
 
     case NR_PHP_FRANKENPHP_MODE_INSTRUMENTED:
