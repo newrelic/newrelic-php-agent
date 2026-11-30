@@ -2199,6 +2199,9 @@ static void test_callback_throws(void) {
   tlib_fail_if_str_equal(
       "nested throw: throwing request's transaction is its own",
       BOOTSTRAP_TXN_NAME, captured[1].name);
+  tlib_fail_if_str_equal(
+      "nested throw: throwing request's transaction wasn't left open",
+      OUTSIDE_HANDLE_REQUEST_TXN_NAME, captured[1].name);
   tlib_pass_if_size_t_equal("nested throw: bootstrap plus two requests", 3,
                             captured_count);
   tlib_pass_if_int_equal("nested throw: stack depth balanced", depth,
@@ -2471,21 +2474,19 @@ static void test_loop_body_txn_named_by_framework_keeps_its_name(void) {
  * for the thread's next transaction.
  */
 static void test_confirmed_by_return(void) {
-  size_t trampolines = 0;
+  size_t unwrapped = 0;
   size_t i;
 
   /*
-   * Handlers that the begin handler never sees: a trampoline, which the agent
-   * can't wrap, and a closure that ran before it was passed in.
+   * Handlers that the begin handler never sees: an internal function or a
+   * trampoline, which the agent doesn't wrap, and a closure that ran before
+   * it was passed in.
    */
   for (i = 0; i < CASE_COUNT(rejected_callables); i++) {
     char* code;
     char msg[128];
 
-    if (NULL == nr_strstr(rejected_callables[i].label, "trampoline")) {
-      continue;
-    }
-    trampolines += 1;
+    unwrapped += 1;
     code = nr_formatf("$cb = %s; frankenphp_handle_request($cb);",
                       rejected_callables[i].expr);
 
@@ -2513,8 +2514,8 @@ static void test_confirmed_by_return(void) {
     engine_destroy();
     nr_free(code);
   }
-  tlib_pass_if_size_t_equal("confirmed: both trampoline cases ran", 2,
-                            trampolines);
+  tlib_pass_if_size_t_equal("confirmed: every unwrapped case ran",
+                            CASE_COUNT(rejected_callables), unwrapped);
 
   engine_create("");
   request_start_web_as(RUN_BOOTSTRAP_URI_NO_ENV, FAKE_CALL);
@@ -4196,11 +4197,11 @@ static void test_unsupported_warning_says_why(void) {
 
 /*
  * The outcome lasts until the next RINIT, not until RSHUTDOWN, so that a
- * transaction sent after RSHUTDOWN carries it. The next RINIT clears it, with
- * the pending metrics, or it would go on the next classic-mode transaction on
- * the thread.
+ * transaction sent after RSHUTDOWN carries it. A pending metric that no
+ * transaction consumed outlives RSHUTDOWN too. The next RINIT clears both, or
+ * they would go on the next classic-mode transaction on the thread.
  */
-static void test_pending_flags_cleared_at_next_rinit(void) {
+static void test_outcome_and_pending_cleared_at_next_rinit(void) {
   engine_create_version("", "v1.11.1");
   nr_cmd_appinfo_hook = mock_cmd_appinfo_unknown;
   request_start(FAKE_CALL);
@@ -4217,9 +4218,36 @@ static void test_pending_flags_cleared_at_next_rinit(void) {
   tlib_pass_if_int_equal("next RINIT: no outcome in classic mode",
                          NR_PHP_FRANKENPHP_OUTCOME_NONE,
                          nr_php_frankenphp_thread_outcome());
+  request_end();
+  engine_destroy();
+
+  /*
+   * RINIT misses a worker thread whose request handler is a __call
+   * trampoline, so only the return of call 1 confirms it, and the confirmation
+   * discards the RINIT transaction. The script run ends with nothing sent, so
+   * detectedLate is still pending after RSHUTDOWN.
+   */
+  engine_create("");
+  request_start_web_as(RUN_BOOTSTRAP_URI_NO_ENV, FAKE_CALL);
+  tlib_php_request_eval(callable_setup);
+  tlib_php_request_eval(
+      "$cb = [$t, 'anything'];"
+      "frankenphp_handle_request($cb);");
+  request_end();
+  tlib_pass_if_size_t_equal("next RINIT: nothing sent by the missed thread", 0,
+                            captured_count);
+  tlib_pass_if_true("next RINIT: detectedLate pending after RSHUTDOWN",
+                    detected_late_pending(), "pending=%u",
+                    nr_php_frankenphp_thread_pending_metrics());
+
+  request_start_as(RUN_CLASSIC, FAKE_THROW_NOT_WORKER);
   tlib_pass_if_int_equal("next RINIT: nothing pending in classic mode", 0,
                          (int)nr_php_frankenphp_thread_pending_metrics());
   request_end();
+  tlib_pass_if_size_t_equal("next RINIT: the classic-mode transaction", 1,
+                            captured_count);
+  pass_if_lacks("next RINIT: the classic-mode transaction lacks detectedLate",
+                &captured[0], NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
   engine_destroy();
 }
 
@@ -5291,7 +5319,7 @@ void test_main(void* p NRUNUSED) {
   test_unsupported_failed_boot();
   test_unsupported_version();
   test_unsupported_warning_says_why();
-  test_pending_flags_cleared_at_next_rinit();
+  test_outcome_and_pending_cleared_at_next_rinit();
   test_force_allows_technical_floor();
   test_on_means_auto();
   test_canary_unsupported();
