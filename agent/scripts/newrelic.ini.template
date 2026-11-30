@@ -675,9 +675,12 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;
 ;          "force" also instruments worker mode from FrankenPHP v1.2.4, and on
 ;          a version the agent can't read, such as a custom build. This is at
-;          your own risk and unsupported. Before v1.11.2, worker request
-;          transactions carry no request parameters. Versions before v1.2.4
-;          are never instrumented.
+;          your own risk and unsupported. Before v1.11.2, FrankenPHP doesn't
+;          rebuild $_REQUEST for each worker request
+;          (https://github.com/php/frankenphp/blob/v1.11.2/frankenphp.c#L177-L187),
+;          which is where the agent reads request parameters, so worker
+;          request transactions can't be relied on to carry them. Versions
+;          before v1.2.4 are never instrumented.
 ;
 ;          On a version that isn't instrumented, the agent still records the
 ;          worker script's bootstrap transaction and logs a warning, but
