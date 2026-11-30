@@ -137,8 +137,8 @@ static bool nr_php_frankenphp_worker_in_mode(nr_php_frankenphp_mode_t mode) {
  *
  * An unnamed transaction's default path says nothing about what the worker
  * script did, so it gets the bootstrap name before the first call, and the
- * between-requests name after it. One that the script or a framework named
- * keeps its name. The transaction isn't ended.
+ * outside handle_request name after it. One that the script or a framework
+ * named keeps its name. The transaction isn't ended.
  */
 static void nr_php_frankenphp_name_open_txn(bool requests_started) {
   if (!nr_php_recording()) {
@@ -153,7 +153,7 @@ static void nr_php_frankenphp_name_open_txn(bool requests_started) {
   if (NRTXN(status.path_type) < NR_PATH_TYPE_ACTION) {
     nr_txn_set_path("FrankenPHP worker, outside a worker request", NRPRG(txn),
                     requests_started
-                        ? NR_PHP_FRANKENPHP_BETWEEN_REQUESTS_TXN_NAME
+                        ? NR_PHP_FRANKENPHP_OUTSIDE_HANDLE_REQUEST_TXN_NAME
                         : NR_PHP_FRANKENPHP_BOOTSTRAP_TXN_NAME,
                     NR_PATH_TYPE_CUSTOM, NR_OK_TO_OVERWRITE);
   }
@@ -612,8 +612,9 @@ void nr_php_frankenphp_rshutdown(void) {
   // in_progress still say which phase it recorded: a boot that fails before
   // the first call, after the worker script replaced the bootstrap
   // transaction, is sent as the bootstrap, and one that the worker script
-  // starts after its last call as a between-requests one. After a normal exit
-  // from the worker loop nothing is open, because the last call ended it.
+  // starts after its last call, as the outside handle_request one. After a
+  // normal exit from the worker loop nothing is open, because the last call
+  // ended it.
   // The shutdown that attached the request data has run already, and it
   // doesn't freeze the name.
   if (nr_php_frankenphp_outside_worker_request()) {

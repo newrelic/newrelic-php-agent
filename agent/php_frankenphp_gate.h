@@ -16,28 +16,32 @@
 #ifdef ZTS
 
 /*
- * The names that are still open. Each is defined here and nowhere else, and
- * the code and the tests use these macros, so renaming one means changing only
- * this header. The INI setting is the exception:
- * agent/scripts/newrelic.ini.template and some comments spell its name out too.
+ * The names. Each is defined here and nowhere else, and the code and the tests
+ * use these macros, so renaming one means changing only this header. The INI
+ * setting is the exception: agent/scripts/newrelic.ini.template and some
+ * comments spell its name out too.
+ *
+ * The worker-mode version metric below is replaced by a metric on every
+ * FrankenPHP transaction, with its own name.
  */
 
-/*
- * TODO-NAME: the INI setting that turns worker mode instrumentation on or
- * off.
- */
+/* The INI setting that turns worker mode instrumentation on or off. */
 #define NR_PHP_FRANKENPHP_INI_WORKER_MODE "newrelic.frankenphp.worker_mode"
 
 /* TODO-NAME: followed by X.Y.Z, or unknown. */
 #define NR_PHP_FRANKENPHP_METRIC_WORKER_MODE \
   "Supportability/PHP/FrankenPHP/WorkerMode/Version/"
 
-/*
- * TODO-NAME: followed by the version as read, cut to 16 bytes and sanitised,
- * or unknown when there is none.
- */
+/* A worker thread on a version the setting doesn't allow. */
 #define NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED \
-  "Supportability/PHP/FrankenPHP/WorkerMode/Unsupported/"
+  "Supportability/PHP/FrankenPHP/Worker/Unsupported"
+
+/*
+ * The unsupported metric's prefix, followed by the version as read, cut to 16
+ * bytes and sanitised, or unknown when there is none.
+ */
+#define NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX \
+  NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED "/"
 
 /*
  * How many bytes of the version the unsupported metric keeps. A release's
@@ -47,13 +51,21 @@
  */
 #define NR_PHP_FRANKENPHP_VERSION_METRIC_MAX 16
 
-/* TODO-NAME: a worker thread that RINIT took for classic mode. */
-#define NR_PHP_FRANKENPHP_METRIC_MISSED_AT_RINIT \
-  "Supportability/PHP/FrankenPHP/WorkerMode/MissedAtRINIT"
+/*
+ * A worker thread that RINIT took for classic mode, and that the agent
+ * detected as a worker thread only later.
+ */
+#define NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE \
+  "Supportability/PHP/FrankenPHP/Worker/detectedLate"
 
-/* TODO-NAME: the transaction that is open on a worker between two requests. */
-#define NR_PHP_FRANKENPHP_BETWEEN_REQUESTS_TXN_NAME \
-  "frankenphp/worker/between_requests"
+/*
+ * The name of the transaction that is open on a worker thread outside a
+ * frankenphp_handle_request() call: between two calls, or after the last one.
+ * It is sent as
+ * OtherTransaction/Custom/frankenphp/worker/outside_handle_request.
+ */
+#define NR_PHP_FRANKENPHP_OUTSIDE_HANDLE_REQUEST_TXN_NAME \
+  "frankenphp/worker/outside_handle_request"
 
 /*
  * The name of the worker bootstrap transaction. It is sent as
@@ -111,7 +123,7 @@ extern void nr_php_frankenphp_set_process_info(const char* sapi_name,
 
 /*
  * The lines that nr_php_frankenphp_log_once() logs once each.
- * NR_PHP_FRANKENPHP_LOG_MISSED_AT_RINIT must stay last: the flags are sized
+ * NR_PHP_FRANKENPHP_LOG_DETECTED_LATE must stay last: the flags are sized
  * from it, and nr_php_frankenphp_log_once() refuses a line past it, so a line
  * added after it would never be logged.
  */
@@ -120,7 +132,7 @@ typedef enum {
   NR_PHP_FRANKENPHP_LOG_WORKER_ENV_SET,
   NR_PHP_FRANKENPHP_LOG_NO_WORKER_ENV,
   NR_PHP_FRANKENPHP_LOG_UNKNOWN_VERSION,
-  NR_PHP_FRANKENPHP_LOG_MISSED_AT_RINIT
+  NR_PHP_FRANKENPHP_LOG_DETECTED_LATE
 } nr_php_frankenphp_log_once_t;
 
 /*
@@ -261,7 +273,7 @@ extern nr_php_frankenphp_mode_t nr_php_frankenphp_thread_mode(void);
  *           that RINIT took it for classic mode wrongly, and decide its mode
  *           as RINIT does for a worker bootstrap.
  *
- *           It also makes the MissedAtRINIT metric pending, for the next
+ *           It also makes the detected-late metric pending, for the next
  *           transaction the thread sends, and logs a warning, once per
  *           process, with what RINIT saw: the run's classification and the
  *           request URI.
@@ -287,7 +299,7 @@ typedef enum {
   /* The thread is a worker thread on a version the setting doesn't allow. */
   NR_PHP_FRANKENPHP_PENDING_UNSUPPORTED = 1,
   /* RINIT took a worker thread for classic mode. */
-  NR_PHP_FRANKENPHP_PENDING_MISSED_AT_RINIT = 2
+  NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE = 2
 } nr_php_frankenphp_pending_t;
 
 /*

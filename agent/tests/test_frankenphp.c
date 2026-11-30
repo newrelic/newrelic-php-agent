@@ -49,8 +49,8 @@ tlib_parallel_info_t parallel_info
 #include <unistd.h>
 
 #define BOOTSTRAP_TXN_NAME "OtherTransaction/Custom/frankenphp/worker/bootstrap"
-#define BETWEEN_REQUESTS_TXN_NAME \
-  "OtherTransaction/Custom/" NR_PHP_FRANKENPHP_BETWEEN_REQUESTS_TXN_NAME
+#define OUTSIDE_HANDLE_REQUEST_TXN_NAME \
+  "OtherTransaction/Custom/" NR_PHP_FRANKENPHP_OUTSIDE_HANDLE_REQUEST_TXN_NAME
 
 /*
  * PHP 8.5 always loads OPcache, so every engine these tests create maps
@@ -728,17 +728,17 @@ static void pass_if_unsupported_warnings(const char* msg,
  * Whether the metric that says RINIT took a worker thread for classic mode is
  * pending on the thread.
  */
-static bool missed_at_rinit_pending(void) {
+static bool detected_late_pending(void) {
   return 0
          != (nr_php_frankenphp_thread_pending_metrics()
-             & NR_PHP_FRANKENPHP_PENDING_MISSED_AT_RINIT);
+             & NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE);
 }
 
 /*
  * The warning that RINIT took a worker thread for classic mode, for a run
  * with a worker script's URI and without FRANKENPHP_WORKER.
  */
-#define MISSED_AT_RINIT_WARNING                                       \
+#define DETECTED_LATE_WARNING                                         \
   "RINIT took a FrankenPHP worker thread for classic mode (a worker " \
   "script's URI without FRANKENPHP_WORKER=1, request URI 'worker.php')"
 /* }}} */
@@ -1130,8 +1130,8 @@ static void test_agent_disabled_for_request(void) {
   tlib_pass_if_int_equal("disabled agent: the thread's role is still unknown",
                          NR_PHP_FRANKENPHP_THREAD_UNKNOWN,
                          nr_php_frankenphp_thread_role());
-  tlib_pass_if_false("disabled agent: MissedAtRINIT not pending",
-                     missed_at_rinit_pending(), "pending=%u",
+  tlib_pass_if_false("disabled agent: detectedLate not pending",
+                     detected_late_pending(), "pending=%u",
                      nr_php_frankenphp_thread_pending_metrics());
 
   request_end();
@@ -2129,8 +2129,8 @@ static void test_direct_call_begins_no_transaction(void) {
  * A transaction started in the worker loop between requests is ended at the
  * next frankenphp_handle_request. The client got its response when the call
  * before it returned, so it is a background job, named or not, also in a GET.
- * An unnamed one gets the between-requests name, and a named one keeps its
- * name. Captured: [0] bootstrap, [1] request 1, [2] the loop-body
+ * An unnamed one gets the outside handle_request name, and a named one keeps
+ * its name. Captured: [0] bootstrap, [1] request 1, [2] the loop-body
  * transaction, [3] request 2.
  */
 static void test_loop_body_txn_ended_as_left(void) {
@@ -2143,8 +2143,8 @@ static void test_loop_body_txn_ended_as_left(void) {
       "frankenphp_handle_request($cb);");
   tlib_pass_if_size_t_equal("loop body unnamed: 4 transactions", 4,
                             captured_count);
-  tlib_pass_if_str_equal("loop body unnamed: the between-requests name",
-                         BETWEEN_REQUESTS_TXN_NAME, captured[2].name);
+  tlib_pass_if_str_equal("loop body unnamed: the outside handle_request name",
+                         OUTSIDE_HANDLE_REQUEST_TXN_NAME, captured[2].name);
   tlib_pass_if_true("loop body unnamed: background", captured[2].background,
                     "background=%d", captured[2].background);
   request_end();
@@ -2170,7 +2170,7 @@ static void test_loop_body_txn_ended_as_left(void) {
 
 /*
  * A framework that names the transaction started between requests, as an
- * action, wins over the between-requests name: the transaction keeps the
+ * action, wins over the outside handle_request name: the transaction keeps the
  * framework's name and path type, and is a background job. Captured: [0]
  * bootstrap, [1] request 1, [2] the loop-body transaction, [3] request 2.
  */
@@ -2240,9 +2240,9 @@ static void test_confirmed_by_return(void) {
     snprintf(msg, sizeof(msg), "confirmed, %s: nothing sent",
              rejected_callables[i].label);
     tlib_pass_if_size_t_equal(msg, 0, captured_count);
-    snprintf(msg, sizeof(msg), "confirmed, %s: MissedAtRINIT pending",
+    snprintf(msg, sizeof(msg), "confirmed, %s: detectedLate pending",
              rejected_callables[i].label);
-    tlib_pass_if_true(msg, missed_at_rinit_pending(), "pending=%u",
+    tlib_pass_if_true(msg, detected_late_pending(), "pending=%u",
                       nr_php_frankenphp_thread_pending_metrics());
 
     request_end();
@@ -2265,8 +2265,8 @@ static void test_confirmed_by_return(void) {
                          nr_php_frankenphp_thread_role());
   tlib_pass_if_size_t_equal("confirmed, warmed-up closure: nothing sent", 0,
                             captured_count);
-  tlib_pass_if_true("confirmed, warmed-up closure: MissedAtRINIT pending",
-                    missed_at_rinit_pending(), "pending=%u",
+  tlib_pass_if_true("confirmed, warmed-up closure: detectedLate pending",
+                    detected_late_pending(), "pending=%u",
                     nr_php_frankenphp_thread_pending_metrics());
   request_end();
   engine_destroy();
@@ -2300,8 +2300,8 @@ static void test_confirmed_by_return(void) {
                          nr_php_frankenphp_thread_role());
   tlib_pass_if_size_t_equal("confirmed, set_appname: nothing sent", 0,
                             captured_count);
-  tlib_pass_if_true("confirmed, set_appname: MissedAtRINIT pending",
-                    missed_at_rinit_pending(), "pending=%u",
+  tlib_pass_if_true("confirmed, set_appname: detectedLate pending",
+                    detected_late_pending(), "pending=%u",
                     nr_php_frankenphp_thread_pending_metrics());
   request_end();
   engine_destroy();
@@ -2762,7 +2762,7 @@ static void pass_if_after_request_with_data(const char* label,
  * request 1's X-Request-Start, which would measure request 1. Captured: [0]
  * bootstrap, [1] request 1, [2] the loop-body transaction, [3] request 2.
  */
-static void test_between_requests_txn_keeps_request_data(void) {
+static void test_outside_handle_request_txn_keeps_request_data(void) {
   engine_create(REQUEST_DATA_INI);
   request_start_web_as(RUN_WORKER_BOOTSTRAP, FAKE_CALL_WITH_REQUEST_DATA);
   tlib_php_request_eval(
@@ -2784,7 +2784,7 @@ static void test_between_requests_txn_keeps_request_data(void) {
  * Whether the worker script has made its first call lasts for one worker
  * lifetime. After a lifetime with two calls, the next one on the same thread
  * starts again before its first call, so a replacement bootstrap gets the
- * bootstrap name, not the between-requests one.
+ * bootstrap name, not the outside handle_request one.
  */
 static void test_second_worker_lifetime(void) {
   engine_create("");
@@ -2862,7 +2862,7 @@ static void test_requests_started_on_canary_thread(void) {
  * it to end. Here no license key is configured, so neither RINIT nor the
  * begin handler begins one, as on a cold start before the app is connected.
  * A transaction that the worker script starts after call 1 is sent at call 2
- * as a between-requests one, not as the bootstrap.
+ * as an outside handle_request one, not as the bootstrap.
  */
 static void test_requests_started_without_open_txn(void) {
   engine_create("newrelic.license=\n");
@@ -2881,8 +2881,8 @@ static void test_requests_started_without_open_txn(void) {
                             captured_count);
   tlib_pass_if_size_t_equal("no open transaction: sent at call 2", 1,
                             fake.on_entry[1].captured);
-  tlib_pass_if_str_equal("no open transaction: the between-requests name",
-                         BETWEEN_REQUESTS_TXN_NAME, captured[0].name);
+  tlib_pass_if_str_equal("no open transaction: the outside handle_request name",
+                         OUTSIDE_HANDLE_REQUEST_TXN_NAME, captured[0].name);
   tlib_pass_if_true("no open transaction: background", captured[0].background,
                     "background=%d", captured[0].background);
 
@@ -2894,7 +2894,7 @@ static void test_requests_started_without_open_txn(void) {
  * A worker script can leave its loop after a served request, as with a
  * $maxRequests counter, and start a transaction after that. It is the last
  * request's after-response work too. It is ended at the end of the script
- * run, under the between-requests name, with the request data that the
+ * run, under the outside handle_request name, with the request data that the
  * agent's RSHUTDOWN attached while the superglobals still held request 1's.
  * After a call that returns false they hold the dummy request's data instead,
  * which these tests leave to FrankenPHP itself: the fake never returns false
@@ -2914,8 +2914,8 @@ static void test_txn_after_counter_exit_keeps_request_data(void) {
                             captured_count);
   pass_if_worker_request_with_data("after the loop, request 1", &captured[1],
                                    1);
-  tlib_pass_if_str_equal("after the loop: the between-requests name",
-                         BETWEEN_REQUESTS_TXN_NAME, captured[2].name);
+  tlib_pass_if_str_equal("after the loop: the outside handle_request name",
+                         OUTSIDE_HANDLE_REQUEST_TXN_NAME, captured[2].name);
   pass_if_after_request_with_data("after the loop", &captured[2], 1);
 
   engine_destroy();
@@ -2925,7 +2925,7 @@ static void test_txn_after_counter_exit_keeps_request_data(void) {
 
 #define VERSION_METRIC_1_13_1 NR_PHP_FRANKENPHP_METRIC_WORKER_MODE "1.13.1"
 #define UNSUPPORTED_METRIC_V1_11_1 \
-  NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED "v1.11.1"
+  NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "v1.11.1"
 
 /* Two calls to a closure that counts its calls in $calls. */
 static const char two_counted_calls[]
@@ -3007,7 +3007,7 @@ static void test_worker_mode_metric(void) {
 
   /*
    * A transaction begun between requests. Captured: [0] bootstrap, [1]
-   * request 1, [2] the between-requests transaction, [3] request 2.
+   * request 1, [2] the outside handle_request transaction, [3] request 2.
    */
   engine_create("");
   request_start(FAKE_CALL);
@@ -3018,8 +3018,8 @@ static void test_worker_mode_metric(void) {
       "frankenphp_handle_request($cb);");
   tlib_pass_if_size_t_equal("between requests: 4 transactions", 4,
                             captured_count);
-  tlib_pass_if_str_equal("between requests: the between-requests one",
-                         BETWEEN_REQUESTS_TXN_NAME, captured[2].name);
+  tlib_pass_if_str_equal("between requests: the outside handle_request one",
+                         OUTSIDE_HANDLE_REQUEST_TXN_NAME, captured[2].name);
   pass_if_lacks("between requests: no worker-mode metric", &captured[2],
                 VERSION_METRIC_1_13_1);
   pass_if_carries("between requests: request 2 has it", &captured[3],
@@ -3185,16 +3185,16 @@ typedef struct {
 static void test_unsupported_version(void) {
   static const unsupported_case_t cases[] = {
       {"v1.11.1", "", "auto", UNSUPPORTED_METRIC_V1_11_1},
-      {"dev", "", "auto", NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED "dev"},
+      {"dev", "", "auto", NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "dev"},
       {"v1.2.3", WORKER_MODE_INI("on"), "on",
-       NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED "v1.2.3"},
+       NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "v1.2.3"},
       /*
        * The patch doesn't fit in an int, so the version is unknown, but its
        * first 16 bytes parse as a supported release. The mode comes from the
        * version as read; only the metric's text is cut.
        */
       {"v1.11.20000000000", "", "auto",
-       NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED "v1.11.2000000000"},
+       NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "v1.11.2000000000"},
   };
   size_t trampolines = 0;
   size_t i;
@@ -3409,8 +3409,8 @@ static void test_canary_unsupported(void) {
                          BOOTSTRAP_TXN_NAME, captured[0].name);
   pass_if_carries("canary, unsupported: the bootstrap's unsupported metric",
                   &captured[0], UNSUPPORTED_METRIC_V1_11_1);
-  pass_if_carries("canary, unsupported: the bootstrap's MissedAtRINIT",
-                  &captured[0], NR_PHP_FRANKENPHP_METRIC_MISSED_AT_RINIT);
+  pass_if_carries("canary, unsupported: the bootstrap's detectedLate",
+                  &captured[0], NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
   tlib_pass_if_true("canary, unsupported: no transaction in call 1",
                     fake.after_call[0].txn_is_null, "NRPRG(txn) was not NULL");
   tlib_pass_if_true("canary, unsupported: no transaction in call 2",
@@ -3493,7 +3493,7 @@ static void test_canary_with_setting_off(void) {
                               captured_count);
     tlib_pass_if_size_t_equal(
         "canary, off, trampoline: the warning, once for both confirmations", 1,
-        log_count(MISSED_AT_RINIT_WARNING));
+        log_count(DETECTED_LATE_WARNING));
     nr_free(code);
   }
 
@@ -3514,7 +3514,7 @@ static void test_version_changes_on_minit(void) {
   tlib_pass_if_size_t_equal("v1.13.1: bootstrap plus the request", 2,
                             captured_count);
   pass_if_lacks("v1.13.1: the bootstrap isn't unsupported", &captured[0],
-                NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED "v1.13.1");
+                NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "v1.13.1");
   pass_if_carries("v1.13.1: the request's metric", &captured[1],
                   VERSION_METRIC_1_13_1);
   request_end();
@@ -3570,8 +3570,8 @@ static void pass_if_canary_bootstrap(const char* label,
   tlib_pass_if_str_equal(msg, BOOTSTRAP_TXN_NAME, c->name);
   snprintf(msg, sizeof(msg), "%s: background", label);
   tlib_pass_if_true(msg, c->background, "background=%d", c->background);
-  snprintf(msg, sizeof(msg), "%s: MissedAtRINIT", label);
-  pass_if_carries(msg, c, NR_PHP_FRANKENPHP_METRIC_MISSED_AT_RINIT);
+  snprintf(msg, sizeof(msg), "%s: detectedLate", label);
+  pass_if_carries(msg, c, NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
 }
 
 /*
@@ -3761,10 +3761,9 @@ static void test_canary_frozen_bootstrap_discarded(void) {
     snprintf(msg, sizeof(msg),
              "frozen canary, %s: request 1 isn't the bootstrap", label);
     tlib_fail_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[0].name);
-    snprintf(msg, sizeof(msg), "frozen canary, %s: request 1's MissedAtRINIT",
+    snprintf(msg, sizeof(msg), "frozen canary, %s: request 1's detectedLate",
              label);
-    pass_if_carries(msg, &captured[0],
-                    NR_PHP_FRANKENPHP_METRIC_MISSED_AT_RINIT);
+    pass_if_carries(msg, &captured[0], NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
 
     request_end();
   }
@@ -3790,10 +3789,10 @@ static void test_pending_flags_survive_failed_send(void) {
                             captured_count);
   tlib_pass_if_str_equal("failed send: the bootstrap", BOOTSTRAP_TXN_NAME,
                          captured[0].name);
-  pass_if_carries("failed send: the bootstrap's MissedAtRINIT", &captured[0],
-                  NR_PHP_FRANKENPHP_METRIC_MISSED_AT_RINIT);
-  pass_if_carries("failed send: request 1's MissedAtRINIT", &captured[1],
-                  NR_PHP_FRANKENPHP_METRIC_MISSED_AT_RINIT);
+  pass_if_carries("failed send: the bootstrap's detectedLate", &captured[0],
+                  NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+  pass_if_carries("failed send: request 1's detectedLate", &captured[1],
+                  NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
   tlib_pass_if_int_equal("failed send: consumed by request 1", 0,
                          (int)nr_php_frankenphp_thread_pending_metrics());
 
@@ -3810,7 +3809,7 @@ static void test_pending_flags_survive_failed_send(void) {
  * transaction is ended without the request data that the superglobals hold.
  * It is sent as the bootstrap, and carries the metric that says RINIT missed
  * the thread. Request 1 has its own transaction. Captured: [0] the RINIT
- * transaction, [1] request 1, [2] the between-requests transaction, [3]
+ * transaction, [1] request 1, [2] the outside handle_request transaction, [3]
  * request 2.
  */
 static void test_canary_bootstrap_uri_without_env(void) {
@@ -3823,17 +3822,17 @@ static void test_canary_bootstrap_uri_without_env(void) {
   pass_if_lacks_request_data("canary, the RINIT transaction", &captured[0]);
   pass_if_carries("canary, request 1: the worker-mode metric", &captured[1],
                   VERSION_METRIC_1_13_1);
-  pass_if_lacks("canary, request 1: no MissedAtRINIT", &captured[1],
-                NR_PHP_FRANKENPHP_METRIC_MISSED_AT_RINIT);
+  pass_if_lacks("canary, request 1: no detectedLate", &captured[1],
+                NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
   pass_if_has_request_data("canary, request 1", &captured[1], 1);
-  tlib_pass_if_str_equal("canary: the between-requests transaction",
-                         BETWEEN_REQUESTS_TXN_NAME, captured[2].name);
+  tlib_pass_if_str_equal("canary: the outside handle_request transaction",
+                         OUTSIDE_HANDLE_REQUEST_TXN_NAME, captured[2].name);
   tlib_fail_if_str_equal("canary, request 2: not the bootstrap",
                          BOOTSTRAP_TXN_NAME, captured[3].name);
   pass_if_carries("canary, request 2: the worker-mode metric", &captured[3],
                   VERSION_METRIC_1_13_1);
   tlib_pass_if_size_t_equal("canary: the warning, once", 1,
-                            log_count(MISSED_AT_RINIT_WARNING));
+                            log_count(DETECTED_LATE_WARNING));
 
   request_end();
   engine_destroy();
@@ -3844,7 +3843,7 @@ static void test_canary_bootstrap_uri_without_env(void) {
  * transaction, by default, and begins a replacement, which records the rest
  * of the bootstrap. The replacement is sent as the bootstrap when request 1's
  * handler begins, and carries the metric. Captured: [0] the replacement, [1]
- * request 1, [2] the between-requests transaction, [3] request 2.
+ * request 1, [2] the outside handle_request transaction, [3] request 2.
  */
 static void test_canary_after_set_appname(void) {
   run_canary_with_request_data(
@@ -3858,11 +3857,11 @@ static void test_canary_after_set_appname(void) {
                            &captured[0]);
   pass_if_lacks_request_data("canary after set_appname, the replacement",
                              &captured[0]);
-  pass_if_lacks("canary after set_appname, request 1: no MissedAtRINIT",
-                &captured[1], NR_PHP_FRANKENPHP_METRIC_MISSED_AT_RINIT);
+  pass_if_lacks("canary after set_appname, request 1: no detectedLate",
+                &captured[1], NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
   tlib_pass_if_str_equal(
-      "canary after set_appname: the between-requests transaction",
-      BETWEEN_REQUESTS_TXN_NAME, captured[2].name);
+      "canary after set_appname: the outside handle_request transaction",
+      OUTSIDE_HANDLE_REQUEST_TXN_NAME, captured[2].name);
 
   request_end();
   engine_destroy();
@@ -3890,8 +3889,8 @@ static void test_canary_named_bootstrap(void) {
                          "OtherTransaction/Custom/boot", captured[0].name);
   tlib_pass_if_true("named canary: background", captured[0].background,
                     "background=%d", captured[0].background);
-  pass_if_carries("named canary: MissedAtRINIT", &captured[0],
-                  NR_PHP_FRANKENPHP_METRIC_MISSED_AT_RINIT);
+  pass_if_carries("named canary: detectedLate", &captured[0],
+                  NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
   tlib_fail_if_str_equal("named canary: request 1 is its own",
                          "OtherTransaction/Custom/boot", captured[1].name);
   tlib_fail_if_str_equal("named canary: request 1 isn't the bootstrap",
@@ -3926,8 +3925,8 @@ static void test_canary_without_rinit_txn(void) {
                          nr_php_frankenphp_thread_role());
   tlib_pass_if_size_t_equal("no RINIT transaction: nothing sent", 0,
                             captured_count);
-  tlib_pass_if_true("no RINIT transaction: MissedAtRINIT pending",
-                    missed_at_rinit_pending(), "pending=%u",
+  tlib_pass_if_true("no RINIT transaction: detectedLate pending",
+                    detected_late_pending(), "pending=%u",
                     nr_php_frankenphp_thread_pending_metrics());
 
   request_end();
@@ -3954,8 +3953,8 @@ static void test_canary_after_ignored_bootstrap(void) {
                             captured_count);
   tlib_fail_if_str_equal("ignored canary: request 1 isn't the bootstrap",
                          BOOTSTRAP_TXN_NAME, captured[0].name);
-  pass_if_carries("ignored canary: request 1's MissedAtRINIT", &captured[0],
-                  NR_PHP_FRANKENPHP_METRIC_MISSED_AT_RINIT);
+  pass_if_carries("ignored canary: request 1's detectedLate", &captured[0],
+                  NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
 
   request_end();
   engine_destroy();
@@ -4110,7 +4109,7 @@ void test_main(void* p NRUNUSED) {
   test_frozen_background_bootstrap_not_marked_again();
   test_named_bootstrap_replacement_is_background();
   test_failed_boot_after_set_appname();
-  test_between_requests_txn_keeps_request_data();
+  test_outside_handle_request_txn_keeps_request_data();
   test_second_worker_lifetime();
   test_requests_started_on_canary_thread();
   test_requests_started_without_open_txn();

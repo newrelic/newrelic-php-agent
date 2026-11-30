@@ -21,7 +21,7 @@
  * agent-specs limits a metric name to 255 bytes. Neither the agent nor the
  * daemon checks it, so make sure that a renamed prefix can't break it.
  */
-_Static_assert(sizeof(NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED) - 1
+_Static_assert(sizeof(NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX) - 1
                        + NR_PHP_FRANKENPHP_VERSION_METRIC_MAX
                    <= 255,
                "the unsupported metric's name must fit in 255 bytes");
@@ -100,7 +100,7 @@ bool nr_php_frankenphp_parse_version(const char* version,
  * turn it into a compile error.
  */
 #define NR_PHP_FRANKENPHP_LOG_ONCE_COUNT \
-  (NR_PHP_FRANKENPHP_LOG_MISSED_AT_RINIT + 1)
+  (NR_PHP_FRANKENPHP_LOG_DETECTED_LATE + 1)
 
 static bool nr_php_frankenphp_log_once_flags[NR_PHP_FRANKENPHP_LOG_ONCE_COUNT];
 
@@ -484,8 +484,8 @@ void nr_php_frankenphp_confirm_worker_thread(void) {
    * URI it kept, because FrankenPHP updates SG(request_info) for each worker
    * request.
    */
-  nr_php_frankenphp_thread.pending |= NR_PHP_FRANKENPHP_PENDING_MISSED_AT_RINIT;
-  if (nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_MISSED_AT_RINIT)) {
+  nr_php_frankenphp_thread.pending |= NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE;
+  if (nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE)) {
     nrl_warning(
         NRL_INIT,
         "RINIT took a FrankenPHP worker thread for classic mode (" NRP_FMT_UQ
@@ -527,7 +527,7 @@ char* nr_php_frankenphp_unsupported_metric_name(const char* version) {
   size_t i;
 
   if (nr_strempty(version)) {
-    return nr_strdup(NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED "unknown");
+    return nr_strdup(NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "unknown");
   }
 
   for (i = 0; i < NR_PHP_FRANKENPHP_VERSION_METRIC_MAX && '\0' != version[i];
@@ -539,7 +539,7 @@ char* nr_php_frankenphp_unsupported_metric_name(const char* version) {
   }
   segment[i] = '\0';
 
-  return nr_formatf(NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED "%s", segment);
+  return nr_formatf(NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "%s", segment);
 }
 
 void nr_php_frankenphp_txn_sending(nrtxn_t* txn) {
@@ -548,9 +548,9 @@ void nr_php_frankenphp_txn_sending(nrtxn_t* txn) {
   }
 
   if (nr_php_frankenphp_thread.pending
-      & NR_PHP_FRANKENPHP_PENDING_MISSED_AT_RINIT) {
-    nrm_force_add(txn->unscoped_metrics,
-                  NR_PHP_FRANKENPHP_METRIC_MISSED_AT_RINIT, 0);
+      & NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE) {
+    nrm_force_add(txn->unscoped_metrics, NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE,
+                  0);
   }
 
   if (nr_php_frankenphp_thread.pending

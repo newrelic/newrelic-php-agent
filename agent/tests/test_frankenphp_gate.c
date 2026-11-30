@@ -40,6 +40,30 @@ tlib_parallel_info_t parallel_info
 #define ENGINE_TEST_INI ""
 #endif
 
+/*
+ * The decided names, spelled out, so that an edit to one of them fails a test
+ * instead of changing what customers see.
+ */
+static void test_names(void) {
+  tlib_pass_if_str_equal("the setting", "newrelic.frankenphp.worker_mode",
+                         NR_PHP_FRANKENPHP_INI_WORKER_MODE);
+  tlib_pass_if_str_equal("the unsupported metric",
+                         "Supportability/PHP/FrankenPHP/Worker/Unsupported",
+                         NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED);
+  tlib_pass_if_str_equal("the unsupported metric's prefix",
+                         "Supportability/PHP/FrankenPHP/Worker/Unsupported/",
+                         NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX);
+  tlib_pass_if_str_equal("the detected-late metric",
+                         "Supportability/PHP/FrankenPHP/Worker/detectedLate",
+                         NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+  tlib_pass_if_str_equal("the transaction outside handle_request",
+                         "frankenphp/worker/outside_handle_request",
+                         NR_PHP_FRANKENPHP_OUTSIDE_HANDLE_REQUEST_TXN_NAME);
+  tlib_pass_if_str_equal("the bootstrap transaction",
+                         "frankenphp/worker/bootstrap",
+                         NR_PHP_FRANKENPHP_BOOTSTRAP_TXN_NAME);
+}
+
 typedef struct {
   const char* input;
   bool ok;
@@ -164,11 +188,11 @@ static void test_log_once(void) {
       "unknown version: first call", true,
       nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_UNKNOWN_VERSION));
   tlib_pass_if_bool_equal(
-      "missed at RINIT: first call", true,
-      nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_MISSED_AT_RINIT));
+      "detected late: first call", true,
+      nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE));
   tlib_pass_if_bool_equal(
-      "missed at RINIT: second call", false,
-      nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_MISSED_AT_RINIT));
+      "detected late: second call", false,
+      nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE));
 
   /* A server reload runs MINIT again, which clears every flag. */
   nr_php_frankenphp_set_process_info("frankenphp", "v1.13.1");
@@ -342,8 +366,8 @@ static void test_unsupported_metric_name(void) {
 
   for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
     char what[64];
-    char* expected = nr_formatf("%s%s", NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED,
-                                rows[i].suffix);
+    char* expected = nr_formatf(
+        "%s%s", NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX, rows[i].suffix);
     char* name = nr_php_frankenphp_unsupported_metric_name(rows[i].version);
 
     snprintf(what, sizeof(what), "unsupported_metric_name, row %zu", i);
@@ -425,6 +449,7 @@ static void test_ini_worker_mode(void) {
 
 void test_main(void* p NRUNUSED) {
 #if defined(ZTS) && ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO
+  test_names();
   test_parse_version();
   test_process_info();
   test_log_once();
