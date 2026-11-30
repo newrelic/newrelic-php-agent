@@ -117,6 +117,9 @@ typedef struct {
 
 #define FRANKENPHP_METRIC_PREFIX "Supportability/PHP/FrankenPHP/"
 
+/* The version metric for the version that engine_create() gives the agent. */
+#define VERSION_METRIC_1_13_1 NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX "1.13.1"
+
 /* The package that seed_composer_scan() puts in the thread's scan. */
 #define COMPOSER_TEST_PACKAGE "vendor/package"
 
@@ -906,8 +909,14 @@ static void pass_if_forced_warnings(const char* msg,
   nr_free(warning);
 }
 
-/* What is logged, once per process, when the setting on is read as auto. */
-#define ON_MEANS_AUTO_WARNING "(or 1, true, yes) is read as auto"
+/*
+ * What is logged, at warning, once per process, when the setting on is read as
+ * auto: the whole line after the log's timestamp, pid and tid.
+ */
+#define ON_MEANS_AUTO_WARNING                                               \
+  "warning: " NR_PHP_FRANKENPHP_INI_WORKER_MODE                             \
+  "=on (or 1, true, yes) is read as auto; set it to force to instrument " \
+  "FrankenPHP versions the agent doesn't support\n"
 
 /*
  * Whether the metric that says RINIT took a worker thread for classic mode is
@@ -2883,8 +2892,10 @@ static void test_failed_boot_after_set_appname(void) {
  * save handlers. A transaction that code begins is open when the begin handler
  * runs. The begin handler sends it as the bootstrap and then begins the worker
  * request's own transaction, instead of overwriting the open one, which
- * nothing would send or free. Captured: [0] the bootstrap that the wrapper
- * ended, [1] the transaction begun in the shutdown, [2] request 1.
+ * nothing would send or free. Sent from the begin handler, it carries the
+ * version and the outcome, as every transaction a worker thread sends does.
+ * Captured: [0] the bootstrap that the wrapper ended, [1] the transaction
+ * begun in the shutdown, [2] request 1.
  */
 static void test_txn_begun_in_bootstrap_teardown_is_sent(void) {
   static const struct {
@@ -2926,6 +2937,13 @@ static void test_txn_begun_in_bootstrap_teardown_is_sent(void) {
                cases[i].label);
       tlib_pass_if_true(msg, captured[1].background, "background=%d",
                         captured[1].background);
+      snprintf(msg, sizeof(msg), "teardown, %s: the version metric",
+               cases[i].label);
+      pass_if_carries_once(msg, &captured[1], VERSION_METRIC_1_13_1);
+      snprintf(msg, sizeof(msg), "teardown, %s: the outcome metric",
+               cases[i].label);
+      pass_if_carries_once(msg, &captured[1],
+                           NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED);
       snprintf(msg, sizeof(msg), "teardown, %s: request 1 is its own",
                cases[i].label);
       tlib_fail_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[2].name);
@@ -3297,7 +3315,6 @@ static void test_txn_after_request_takes_no_inbound_headers(void) {
 
 /* {{{ The setting, the version check and the gate's metrics */
 
-#define VERSION_METRIC_1_13_1 NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX "1.13.1"
 #define UNSUPPORTED_METRIC_1_11_1 \
   NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "1.11.1"
 
@@ -4066,11 +4083,14 @@ static void test_pending_flags_cleared_at_next_rinit(void) {
  * With the setting force, v1.2.4, the technical floor, is instrumented, and so
  * is an unknown version. Each worker lifetime on a version below the support
  * floor logs a warning, naming the version as read. A supported version logs
- * none.
+ * none. The forced outcome, not the version metric, which every FrankenPHP
+ * transaction carries, shows that force made the difference.
  */
 static void test_force_allows_technical_floor(void) {
   static const char version_metric[]
       = NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX "1.2.4";
+  static const char forced_metric[]
+      = NR_PHP_FRANKENPHP_METRIC_FORCED_PREFIX "1.2.4";
   static const char* const forced_versions[] = {"dev", "v1.2.4"};
   size_t i;
 
@@ -4086,10 +4106,20 @@ static void test_force_allows_technical_floor(void) {
                          captured[1].name);
   tlib_fail_if_str_equal("technical floor: request 2", BOOTSTRAP_TXN_NAME,
                          captured[2].name);
-  pass_if_carries("technical floor: request 1's metric", &captured[1],
+  pass_if_carries("technical floor: request 1's version metric", &captured[1],
                   version_metric);
-  pass_if_carries("technical floor: request 2's metric", &captured[2],
+  pass_if_carries("technical floor: request 2's version metric", &captured[2],
                   version_metric);
+  pass_if_carries_once("technical floor: request 1 is forced", &captured[1],
+                       NR_PHP_FRANKENPHP_METRIC_FORCED);
+  pass_if_carries_once("technical floor: request 1's forced version",
+                       &captured[1], forced_metric);
+  pass_if_carries_once("technical floor: request 2 is forced", &captured[2],
+                       NR_PHP_FRANKENPHP_METRIC_FORCED);
+  pass_if_carries_once("technical floor: request 2's forced version",
+                       &captured[2], forced_metric);
+  pass_if_lacks("technical floor: request 1 isn't instrumented as supported",
+                &captured[1], NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED);
 
   request_end();
   engine_destroy();
@@ -4655,8 +4685,8 @@ static void test_canary_bootstrap_uri_without_env(void) {
   tlib_pass_if_size_t_equal("canary: 4 transactions", 4, captured_count);
   pass_if_canary_bootstrap("canary, the RINIT transaction", &captured[0]);
   pass_if_lacks_request_data("canary, the RINIT transaction", &captured[0]);
-  pass_if_carries("canary, request 1: the version metric", &captured[1],
-                  VERSION_METRIC_1_13_1);
+  pass_if_carries_once("canary, request 1: the outcome metric", &captured[1],
+                       NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED);
   pass_if_lacks("canary, request 1: no detectedLate", &captured[1],
                 NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
   pass_if_has_request_data("canary, request 1", &captured[1], 1);
@@ -4664,8 +4694,8 @@ static void test_canary_bootstrap_uri_without_env(void) {
                          OUTSIDE_HANDLE_REQUEST_TXN_NAME, captured[2].name);
   tlib_fail_if_str_equal("canary, request 2: not the bootstrap",
                          BOOTSTRAP_TXN_NAME, captured[3].name);
-  pass_if_carries("canary, request 2: the version metric", &captured[3],
-                  VERSION_METRIC_1_13_1);
+  pass_if_carries_once("canary, request 2: the outcome metric", &captured[3],
+                       NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED);
   tlib_pass_if_size_t_equal("canary: the warning, once", 1,
                             log_count(DETECTED_LATE_WARNING));
 
