@@ -8150,6 +8150,7 @@ static void test_set_open_segments_stop_time(void) {
   nrtxnopt_t opts;
   nr_segment_t* segment_default_1;
   nr_segment_t* segment_default_2;
+  nr_segment_t* segment_stopped;
   nr_segment_t* segment_async;
   nr_segment_t* segment_late;
   nrtime_t root_stop_time;
@@ -8173,28 +8174,33 @@ static void test_set_open_segments_stop_time(void) {
    * Move the transaction's start 10 seconds back, so that now is well after
    * the stop time, and give the segments start times around it: two on the
    * default parent stack and one on an async context's stack start before
-   * it, and one starts after it.
+   * it, and one starts after it. One more on the default parent stack is
+   * still on it, but already has a stop time of its own, before the given
+   * one.
    */
   txn->abs_start_time -= 10 * NR_TIME_DIVISOR;
   segment_default_1 = nr_segment_start(txn, NULL, NULL);
   segment_default_2 = nr_segment_start(txn, NULL, NULL);
+  segment_stopped = nr_segment_start(txn, NULL, NULL);
   segment_late = nr_segment_start(txn, NULL, NULL);
   segment_async = nr_segment_start(txn, NULL, "async");
   segment_default_1->start_time = 1 * NR_TIME_DIVISOR;
   segment_default_2->start_time = 2 * NR_TIME_DIVISOR;
+  segment_stopped->start_time = 2 * NR_TIME_DIVISOR;
+  segment_stopped->stop_time = 4 * NR_TIME_DIVISOR;
   segment_async->start_time = 3 * NR_TIME_DIVISOR;
   segment_late->start_time = 6 * NR_TIME_DIVISOR;
   root_stop_time = txn->segment_root->stop_time;
 
   /*
-   * The default parent stack holds the root and the three segments on it, and
+   * The default parent stack holds the root and the four segments on it, and
    * the async context's stack its one segment.
    */
   async_stack = (nr_stack_t*)nr_hashmap_index_get(
       txn->parent_stacks, (uint64_t)segment_async->async_context);
   default_stack_size = nr_vector_size(&txn->default_parent_stack);
   async_stack_size = nr_vector_size(async_stack);
-  tlib_pass_if_size_t_equal("default parent stack before", 4,
+  tlib_pass_if_size_t_equal("default parent stack before", 5,
                             default_stack_size);
   tlib_pass_if_size_t_equal("async parent stack before", 1, async_stack_size);
 
@@ -8210,6 +8216,8 @@ static void test_set_open_segments_stop_time(void) {
                           stop_time, segment_default_1->stop_time);
   tlib_pass_if_time_equal("second segment in the default parent stack",
                           stop_time, segment_default_2->stop_time);
+  tlib_pass_if_time_equal("segment already stopped keeps its stop time",
+                          4 * NR_TIME_DIVISOR, segment_stopped->stop_time);
   tlib_pass_if_time_equal("segment in the async parent stack", stop_time,
                           segment_async->stop_time);
   tlib_pass_if_time_equal("segment that starts after the stop time", 0,
@@ -8227,6 +8235,8 @@ static void test_set_open_segments_stop_time(void) {
                           stop_time, segment_default_1->stop_time);
   tlib_pass_if_time_equal("second segment in the default parent stack, ended",
                           stop_time, segment_default_2->stop_time);
+  tlib_pass_if_time_equal("segment already stopped, ended", 4 * NR_TIME_DIVISOR,
+                          segment_stopped->stop_time);
   tlib_pass_if_time_equal("segment in the async parent stack, ended", stop_time,
                           segment_async->stop_time);
   tlib_pass_if_true("segment that starts after the stop time, ended now",
