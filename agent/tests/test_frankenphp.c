@@ -1650,6 +1650,64 @@ static void test_classic_runs_keep_their_transaction(void) {
 }
 
 /*
+ * The two ways in which the signals can disagree are each logged at info,
+ * once per process, with the URI that RINIT saw where it matters. A run with
+ * neither signal is an ordinary classic-mode run, and logs neither line. The
+ * second run of each kind has another URI, so that a line logged again would
+ * show.
+ */
+static void test_signal_disagreement_logged_once(void) {
+  static const char worker_env_set[]
+      = "info: FRANKENPHP_WORKER is 1 for a request that isn't a worker "
+        "script's bootstrap; the agent takes it for classic mode\n";
+  static const char no_worker_env_format[]
+      = "info: the request URI '%s' looks like a worker script's, but "
+        "FRANKENPHP_WORKER isn't 1; the agent takes the script run for "
+        "classic mode\n";
+  char* no_worker_env = nr_formatf(no_worker_env_format, "worker.php");
+  char* no_worker_env_again = nr_formatf(no_worker_env_format, "other.php");
+
+  /* FRANKENPHP_WORKER with an HTTP request's URI. */
+  engine_create("");
+  request_start_as(RUN_CLASSIC_WORKER_ENV_SET, FAKE_THROW_NOT_WORKER);
+  pass_if_classic_run_keeps_its_transaction("the variable, run 1");
+  request_start_with_signals("/other.php", "1", FAKE_THROW_NOT_WORKER);
+  pass_if_classic_run_keeps_its_transaction("the variable, run 2");
+  tlib_pass_if_size_t_equal("the variable: logged once", 1,
+                            log_count(worker_env_set));
+  tlib_pass_if_size_t_equal("the variable: nothing about the URI", 0,
+                            log_count("looks like a worker script's"));
+  engine_destroy();
+
+  /* A worker script's URI without FRANKENPHP_WORKER. */
+  engine_create("");
+  request_start_as(RUN_BOOTSTRAP_URI_NO_ENV, FAKE_THROW_NOT_WORKER);
+  pass_if_classic_run_keeps_its_transaction("the URI, run 1");
+  request_start_with_signals("other.php", NULL, FAKE_THROW_NOT_WORKER);
+  pass_if_classic_run_keeps_its_transaction("the URI, run 2");
+  tlib_pass_if_size_t_equal("the URI: logged once, with the URI", 1,
+                            log_count(no_worker_env));
+  tlib_pass_if_size_t_equal("the URI: not logged for the second run", 0,
+                            log_count(no_worker_env_again));
+  tlib_pass_if_size_t_equal("the URI: nothing about the variable", 0,
+                            log_count("FRANKENPHP_WORKER is 1"));
+  engine_destroy();
+
+  /* Neither signal. */
+  engine_create("");
+  request_start_as(RUN_CLASSIC, FAKE_THROW_NOT_WORKER);
+  pass_if_classic_run_keeps_its_transaction("neither signal");
+  tlib_pass_if_size_t_equal("neither signal: nothing about the variable", 0,
+                            log_count("FRANKENPHP_WORKER is 1"));
+  tlib_pass_if_size_t_equal("neither signal: nothing about the URI", 0,
+                            log_count("looks like a worker script's"));
+  engine_destroy();
+
+  nr_free(no_worker_env);
+  nr_free(no_worker_env_again);
+}
+
+/*
  * The SAPI's environment, as FrankenPHP gives it to sapi_getenv(). Only
  * FRANKENPHP_WORKER is set, to 1.
  */
@@ -5022,6 +5080,7 @@ void test_main(void* p NRUNUSED) {
   test_invalid_argument();
   test_called_outside_worker_mode();
   test_classic_runs_keep_their_transaction();
+  test_signal_disagreement_logged_once();
   test_sapi_getenv_fallback();
   test_sapi_getenv_only_for_bootstrap_uri();
   test_one_transaction_per_call();
