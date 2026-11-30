@@ -185,8 +185,8 @@ static void test_log_once(void) {
       "a kind not yet logged", true,
       nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_NO_WORKER_ENV));
   tlib_pass_if_bool_equal(
-      "unknown version: first call", true,
-      nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_UNKNOWN_VERSION));
+      "on read as auto: first call", true,
+      nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_ON_MEANS_AUTO));
   tlib_pass_if_bool_equal(
       "detected late: first call", true,
       nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE));
@@ -261,62 +261,85 @@ typedef struct {
   nr_php_frankenphp_setting_t setting;
   const char* version;
   nr_php_frankenphp_mode_t expected;
+  bool expected_forced;
 } mode_row_t;
 
 static void test_mode_for(void) {
-  static const char* const setting_names[] = {"auto", "on", "off"};
+  /* In the order of nr_php_frankenphp_setting_t. */
+  static const char* const setting_names[]
+      = {"auto", "force", "off", "auto_from_on"};
   static const mode_row_t rows[] = {
       /* auto: instrumented from v1.11.2, unsupported below it and when the
-         version is unknown. */
+         version is unknown. Nothing is forced. */
       {NR_PHP_FRANKENPHP_SETTING_AUTO, "v1.11.2",
-       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED},
+       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED, false},
       {NR_PHP_FRANKENPHP_SETTING_AUTO, "v1.13.1",
-       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED},
+       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED, false},
       {NR_PHP_FRANKENPHP_SETTING_AUTO, "1.13.0",
-       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED},
+       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED, false},
       {NR_PHP_FRANKENPHP_SETTING_AUTO, "v2.0.0",
-       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED},
+       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED, false},
       {NR_PHP_FRANKENPHP_SETTING_AUTO, "v1.11.1",
-       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED},
+       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED, false},
       {NR_PHP_FRANKENPHP_SETTING_AUTO, "v1.2.4",
-       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED},
+       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED, false},
       {NR_PHP_FRANKENPHP_SETTING_AUTO, "v1.2.3",
-       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED},
+       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED, false},
       {NR_PHP_FRANKENPHP_SETTING_AUTO, "dev",
-       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED},
-      {NR_PHP_FRANKENPHP_SETTING_AUTO, "", NR_PHP_FRANKENPHP_MODE_UNSUPPORTED},
-      {NR_PHP_FRANKENPHP_SETTING_AUTO, NULL,
-       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED},
+       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED, false},
+      {NR_PHP_FRANKENPHP_SETTING_AUTO, "", NR_PHP_FRANKENPHP_MODE_UNSUPPORTED,
+       false},
+      {NR_PHP_FRANKENPHP_SETTING_AUTO, NULL, NR_PHP_FRANKENPHP_MODE_UNSUPPORTED,
+       false},
 
-      /* on: instrumented from the technical floor, v1.2.4, and when the
-         version is unknown, as on a custom build. */
-      {NR_PHP_FRANKENPHP_SETTING_ON, "v1.11.2",
-       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED},
-      {NR_PHP_FRANKENPHP_SETTING_ON, "v1.11.1",
-       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED},
-      {NR_PHP_FRANKENPHP_SETTING_ON, "v1.2.4",
-       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED},
-      {NR_PHP_FRANKENPHP_SETTING_ON, "dev",
-       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED},
-      {NR_PHP_FRANKENPHP_SETTING_ON, "abc123f",
-       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED},
-      {NR_PHP_FRANKENPHP_SETTING_ON, "", NR_PHP_FRANKENPHP_MODE_INSTRUMENTED},
-      {NR_PHP_FRANKENPHP_SETTING_ON, NULL, NR_PHP_FRANKENPHP_MODE_INSTRUMENTED},
-      {NR_PHP_FRANKENPHP_SETTING_ON, "v1.2.3",
-       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED},
-      {NR_PHP_FRANKENPHP_SETTING_ON, "v1.0.0",
-       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED},
+      /* force: instrumented from the technical floor, v1.2.4, and when the
+         version is unknown, as on a custom build. It is forced when the
+         version is below the support floor or unknown. */
+      {NR_PHP_FRANKENPHP_SETTING_FORCE, "v1.11.2",
+       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED, false},
+      {NR_PHP_FRANKENPHP_SETTING_FORCE, "v1.11.1",
+       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED, true},
+      {NR_PHP_FRANKENPHP_SETTING_FORCE, "v1.2.4",
+       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED, true},
+      {NR_PHP_FRANKENPHP_SETTING_FORCE, "dev",
+       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED, true},
+      {NR_PHP_FRANKENPHP_SETTING_FORCE, "abc123f",
+       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED, true},
+      {NR_PHP_FRANKENPHP_SETTING_FORCE, "", NR_PHP_FRANKENPHP_MODE_INSTRUMENTED,
+       true},
+      {NR_PHP_FRANKENPHP_SETTING_FORCE, NULL,
+       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED, true},
+      {NR_PHP_FRANKENPHP_SETTING_FORCE, "v1.2.3",
+       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED, false},
+      {NR_PHP_FRANKENPHP_SETTING_FORCE, "v1.0.0",
+       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED, false},
 
       /* off: off, whatever the version. */
-      {NR_PHP_FRANKENPHP_SETTING_OFF, "v1.13.1", NR_PHP_FRANKENPHP_MODE_OFF},
-      {NR_PHP_FRANKENPHP_SETTING_OFF, "v1.11.1", NR_PHP_FRANKENPHP_MODE_OFF},
-      {NR_PHP_FRANKENPHP_SETTING_OFF, "v1.2.3", NR_PHP_FRANKENPHP_MODE_OFF},
-      {NR_PHP_FRANKENPHP_SETTING_OFF, NULL, NR_PHP_FRANKENPHP_MODE_OFF},
+      {NR_PHP_FRANKENPHP_SETTING_OFF, "v1.13.1", NR_PHP_FRANKENPHP_MODE_OFF,
+       false},
+      {NR_PHP_FRANKENPHP_SETTING_OFF, "v1.11.1", NR_PHP_FRANKENPHP_MODE_OFF,
+       false},
+      {NR_PHP_FRANKENPHP_SETTING_OFF, "v1.2.3", NR_PHP_FRANKENPHP_MODE_OFF,
+       false},
+      {NR_PHP_FRANKENPHP_SETTING_OFF, NULL, NR_PHP_FRANKENPHP_MODE_OFF, false},
+
+      /* on, which the INI handler keeps apart so that it can be logged, is
+         auto here. */
+      {NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON, "v1.11.2",
+       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED, false},
+      {NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON, "v1.11.1",
+       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED, false},
+      {NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON, "dev",
+       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED, false},
+      {NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON, NULL,
+       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED, false},
   };
   size_t i;
 
   for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
     char what[128];
+    /* Set to the opposite of every expectation, to show that it is written. */
+    bool forced = !rows[i].expected_forced;
 
     snprintf(what, sizeof(what), "mode_for(%s, %s)",
              setting_names[rows[i].setting],
@@ -324,7 +347,20 @@ static void test_mode_for(void) {
 
     tlib_pass_if_int_equal(
         what, rows[i].expected,
-        nr_php_frankenphp_mode_for(rows[i].setting, rows[i].version));
+        nr_php_frankenphp_mode_for(rows[i].setting, rows[i].version, &forced));
+
+    snprintf(what, sizeof(what), "mode_for(%s, %s) forced",
+             setting_names[rows[i].setting],
+             NULL == rows[i].version ? "NULL" : rows[i].version);
+    tlib_pass_if_bool_equal(what, rows[i].expected_forced, forced);
+
+    /* The out-parameter is optional. */
+    snprintf(what, sizeof(what), "mode_for(%s, %s) without forced",
+             setting_names[rows[i].setting],
+             NULL == rows[i].version ? "NULL" : rows[i].version);
+    tlib_pass_if_int_equal(
+        what, rows[i].expected,
+        nr_php_frankenphp_mode_for(rows[i].setting, rows[i].version, NULL));
   }
 }
 
@@ -390,7 +426,8 @@ typedef struct {
  * Each value is written after the = exactly as it would be in a php.ini, so
  * the unquoted ones go through the INI parser's keyword rewriting first: it
  * hands the handler "1" for on, yes and true, and an empty string for off, no,
- * false and none. An empty value is therefore off, not auto.
+ * false and none. An empty value is therefore off, not auto. A quoted value
+ * reaches the handler as written.
  */
 static void test_ini_worker_mode(void) {
   static const ini_row_t rows[] = {
@@ -400,18 +437,36 @@ static void test_ini_worker_mode(void) {
       {"maybe", NR_PHP_FRANKENPHP_SETTING_AUTO},
       /* An empty value, which is also what an unquoted off becomes. */
       {"", NR_PHP_FRANKENPHP_SETTING_OFF},
-      {"on", NR_PHP_FRANKENPHP_SETTING_ON},
+      /* on, yes, true and 1 are read as auto, and kept apart so that the agent
+         can say so. Unquoted, the first three reach the handler as 1. */
+      {"on", NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON},
+      {"yes", NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON},
+      {"true", NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON},
+      {"1", NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON},
+      /* Quoted, the parser leaves the value alone, and the handler matches the
+         words itself, in any case. */
+      {"\"On\"", NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON},
+      {"\"true\"", NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON},
+      {"\"TRUE\"", NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON},
+      {"\"yes\"", NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON},
+      {"force", NR_PHP_FRANKENPHP_SETTING_FORCE},
+      {"FORCE", NR_PHP_FRANKENPHP_SETTING_FORCE},
+      {"\"Force\"", NR_PHP_FRANKENPHP_SETTING_FORCE},
+      /* Unquoted, off, no, false and none reach the handler as an empty value,
+         which is off. */
       {"OFF", NR_PHP_FRANKENPHP_SETTING_OFF},
-      {"yes", NR_PHP_FRANKENPHP_SETTING_ON},
-      {"true", NR_PHP_FRANKENPHP_SETTING_ON},
       {"no", NR_PHP_FRANKENPHP_SETTING_OFF},
       {"false", NR_PHP_FRANKENPHP_SETTING_OFF},
       {"none", NR_PHP_FRANKENPHP_SETTING_OFF},
       /* The parser hands 0 over as "0", which is off too. */
       {"0", NR_PHP_FRANKENPHP_SETTING_OFF},
-      /* Quoted, the parser leaves the value alone. */
-      {"\"On\"", NR_PHP_FRANKENPHP_SETTING_ON},
+      /* Quoted, the words are off too. Refused, they would leave the default,
+         auto, in place of what the configuration meant. */
       {"\"OFF\"", NR_PHP_FRANKENPHP_SETTING_OFF},
+      {"\"false\"", NR_PHP_FRANKENPHP_SETTING_OFF},
+      {"\"FALSE\"", NR_PHP_FRANKENPHP_SETTING_OFF},
+      {"\"no\"", NR_PHP_FRANKENPHP_SETTING_OFF},
+      {"\"none\"", NR_PHP_FRANKENPHP_SETTING_OFF},
       {"auto", NR_PHP_FRANKENPHP_SETTING_AUTO},
       {"\"AUTO\"", NR_PHP_FRANKENPHP_SETTING_AUTO},
   };

@@ -211,9 +211,14 @@ static bool nr_php_frankenphp_version_at_least(
 
 nr_php_frankenphp_mode_t nr_php_frankenphp_mode_for(
     nr_php_frankenphp_setting_t setting,
-    const char* version) {
+    const char* version,
+    bool* forced) {
   nr_php_frankenphp_version_t parsed = {0, 0, 0};
   bool known;
+
+  if (NULL != forced) {
+    *forced = false;
+  }
 
   if (NR_PHP_FRANKENPHP_SETTING_OFF == setting) {
     return NR_PHP_FRANKENPHP_MODE_OFF;
@@ -227,17 +232,21 @@ nr_php_frankenphp_mode_t nr_php_frankenphp_mode_for(
     return NR_PHP_FRANKENPHP_MODE_INSTRUMENTED;
   }
 
-  if (NR_PHP_FRANKENPHP_SETTING_ON != setting) {
+  if (NR_PHP_FRANKENPHP_SETTING_FORCE != setting) {
     return NR_PHP_FRANKENPHP_MODE_UNSUPPORTED;
   }
 
   /*
-   * The setting is on, and the version is below the support floor or unknown.
-   * An unknown version is taken to be a custom build and is allowed through.
+   * The setting is force, and the version is below the support floor or
+   * unknown. An unknown version is taken to be a custom build and is allowed
+   * through.
    */
   if (!known
       || nr_php_frankenphp_version_at_least(
           &parsed, &nr_php_frankenphp_technical_floor)) {
+    if (NULL != forced) {
+      *forced = true;
+    }
     return NR_PHP_FRANKENPHP_MODE_INSTRUMENTED;
   }
 
@@ -283,11 +292,12 @@ static nrt_thread_local nr_php_frankenphp_thread_t nr_php_frankenphp_thread
 static const char* nr_php_frankenphp_setting_name(
     nr_php_frankenphp_setting_t setting) {
   switch (setting) {
-    case NR_PHP_FRANKENPHP_SETTING_ON:
-      return "on";
+    case NR_PHP_FRANKENPHP_SETTING_FORCE:
+      return "force";
     case NR_PHP_FRANKENPHP_SETTING_OFF:
       return "off";
     case NR_PHP_FRANKENPHP_SETTING_AUTO:
+    case NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON:
       break;
   }
 
@@ -300,18 +310,27 @@ static const char* nr_php_frankenphp_setting_name(
  *
  * A version that the setting doesn't allow makes the unsupported metric
  * pending, for the next transaction the thread sends, and is logged at
- * warning once per worker lifetime, whether or not a transaction began. The
- * warning names the version as read, not as the metric cuts it, because a
- * support engineer needs the exact string. The setting off, and an unknown
- * version that the setting on lets through, are logged once per process.
+ * warning once per worker lifetime, whether or not a transaction began. A
+ * version that only the setting force instruments is logged the same way. Both
+ * warnings name the version as read, not as the metric cuts it, because a
+ * support engineer needs the exact string. The setting off, and the setting on
+ * that is read as auto, are logged once per process.
  */
 static void nr_php_frankenphp_decide_mode(void) {
   nr_php_frankenphp_setting_t setting
       = (nr_php_frankenphp_setting_t)NRINI(frankenphp_worker_mode);
   const char* version = NR_PHP_PROCESS_GLOBALS(frankenphp_version);
-  nr_php_frankenphp_version_t parsed = {0, 0, 0};
+  bool forced = false;
 
-  nr_php_frankenphp_thread.mode = nr_php_frankenphp_mode_for(setting, version);
+  nr_php_frankenphp_thread.mode
+      = nr_php_frankenphp_mode_for(setting, version, &forced);
+
+  if (NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON == setting
+      && nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_ON_MEANS_AUTO)) {
+    nrl_warning(NRL_INIT, NR_PHP_FRANKENPHP_INI_WORKER_MODE
+                "=on (or 1, true, yes) is read as auto; set it to force to "
+                "instrument FrankenPHP versions the agent doesn't support");
+  }
 
   switch (nr_php_frankenphp_thread.mode) {
     case NR_PHP_FRANKENPHP_MODE_OFF:
@@ -335,15 +354,14 @@ static void nr_php_frankenphp_decide_mode(void) {
       break;
 
     case NR_PHP_FRANKENPHP_MODE_INSTRUMENTED:
-      if (!nr_php_frankenphp_parse_version(version, &parsed)
-          && nr_php_frankenphp_log_once(
-              NR_PHP_FRANKENPHP_LOG_UNKNOWN_VERSION)) {
-        nrl_info(NRL_INIT,
-                 "the agent can't read FrankenPHP's version " NRP_FMT
-                 " as X.Y.Z; with " NR_PHP_FRANKENPHP_INI_WORKER_MODE
-                 "=on it instruments worker mode anyway, which isn't "
-                 "supported",
-                 NRP_CONFIG(version));
+      if (forced) {
+        nrl_warning(NRL_INIT,
+                    "FrankenPHP " NRP_FMT
+                    " isn't supported in worker mode; "
+                    "with " NR_PHP_FRANKENPHP_INI_WORKER_MODE
+                    "=force the agent instruments it anyway, which isn't "
+                    "supported",
+                    NRP_CONFIG(version));
       }
       break;
   }

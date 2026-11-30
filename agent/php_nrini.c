@@ -1743,15 +1743,24 @@ static PHP_INI_MH(nr_framework_mh) {
 
 #ifdef ZTS
 /*
- * newrelic.frankenphp.worker_mode is "auto", "on" or "off", in any case.
+ * newrelic.frankenphp.worker_mode is "auto", "force" or "off", in any case.
+ * "on", "1", "true" and "yes" are read as auto, and "false", "no", "none", "0"
+ * and an empty value as off.
  *
  * PHP's INI parser rewrites an unquoted on, yes or true to "1", and an
  * unquoted off, no, false, none or null to an empty string, before the handler
- * runs. So the handler can't tell "off" from an unquoted off, and takes "1" for
- * on and an empty value for off, as nr_recordsql_mh takes an empty value for
- * off. Mapping the empty value to auto instead would leave worker mode
- * recording for an administrator who turned it off. For the same reason "0",
- * which is what the parser hands over for 0, quoted or not, is off too.
+ * runs. A quoted value reaches the handler as written, so the handler matches
+ * the words too. It can't tell "off" from an unquoted off, and takes an empty
+ * value for off, as nr_recordsql_mh takes an empty value for off. Mapping the
+ * empty value to auto instead would leave worker mode recording for an
+ * administrator who turned it off. For the same reason "0", which is what the
+ * parser hands over for 0, quoted or not, is off too.
+ *
+ * "on" used to be what "force" is now, so it isn't allowed to mean force: a
+ * configuration written for it would instrument versions the agent doesn't
+ * support without saying so. It is read as auto, which the agent logs once
+ * per process. The handler can't tell an unquoted on from an unquoted yes or
+ * true, which all arrive as "1", so the log names them all.
  *
  * Any other value is refused. PHP then gives the setting its default, auto,
  * so worker mode keeps recording.
@@ -1769,16 +1778,21 @@ static PHP_INI_MH(nr_frankenphp_worker_mode_mh) {
 
   if (0 == NEW_VALUE_LEN) {
     val = NR_PHP_FRANKENPHP_SETTING_OFF;
-  } else if (0 == nr_strcmp(NEW_VALUE, "1")) {
-    val = NR_PHP_FRANKENPHP_SETTING_ON;
   } else if (0 == nr_strcmp(NEW_VALUE, "0")) {
+    val = NR_PHP_FRANKENPHP_SETTING_OFF;
+  } else if (0 == nr_stricmp(NEW_VALUE, "off")
+             || 0 == nr_stricmp(NEW_VALUE, "false")
+             || 0 == nr_stricmp(NEW_VALUE, "no")
+             || 0 == nr_stricmp(NEW_VALUE, "none")) {
     val = NR_PHP_FRANKENPHP_SETTING_OFF;
   } else if (0 == nr_stricmp(NEW_VALUE, "auto")) {
     val = NR_PHP_FRANKENPHP_SETTING_AUTO;
-  } else if (0 == nr_stricmp(NEW_VALUE, "on")) {
-    val = NR_PHP_FRANKENPHP_SETTING_ON;
-  } else if (0 == nr_stricmp(NEW_VALUE, "off")) {
-    val = NR_PHP_FRANKENPHP_SETTING_OFF;
+  } else if (0 == nr_stricmp(NEW_VALUE, "force")) {
+    val = NR_PHP_FRANKENPHP_SETTING_FORCE;
+  } else if (0 == nr_strcmp(NEW_VALUE, "1") || 0 == nr_stricmp(NEW_VALUE, "on")
+             || 0 == nr_stricmp(NEW_VALUE, "true")
+             || 0 == nr_stricmp(NEW_VALUE, "yes")) {
+    val = NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON;
   } else {
     p->where = 0;
     return FAILURE;

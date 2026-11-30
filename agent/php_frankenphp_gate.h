@@ -131,7 +131,7 @@ typedef enum {
   NR_PHP_FRANKENPHP_LOG_OFF,
   NR_PHP_FRANKENPHP_LOG_WORKER_ENV_SET,
   NR_PHP_FRANKENPHP_LOG_NO_WORKER_ENV,
-  NR_PHP_FRANKENPHP_LOG_UNKNOWN_VERSION,
+  NR_PHP_FRANKENPHP_LOG_ON_MEANS_AUTO,
   NR_PHP_FRANKENPHP_LOG_DETECTED_LATE
 } nr_php_frankenphp_log_once_t;
 
@@ -187,9 +187,17 @@ extern nr_php_frankenphp_run_t nr_php_frankenphp_classify_run(
 
 /* What newrelic.frankenphp.worker_mode is set to. */
 typedef enum {
+  /* Instrument the versions the agent supports. The default. */
   NR_PHP_FRANKENPHP_SETTING_AUTO = 0,
-  NR_PHP_FRANKENPHP_SETTING_ON,
-  NR_PHP_FRANKENPHP_SETTING_OFF
+  /* Also instrument versions the agent can work with but doesn't support. */
+  NR_PHP_FRANKENPHP_SETTING_FORCE,
+  NR_PHP_FRANKENPHP_SETTING_OFF,
+  /*
+   * on, 1, true or yes: read as auto. It is kept apart from auto only so that
+   * the agent can say so in its log, once per process, when the first worker
+   * thread decides its mode.
+   */
+  NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON
 } nr_php_frankenphp_setting_t;
 
 /* What the agent does with worker mode, given the setting and the version. */
@@ -206,22 +214,33 @@ typedef enum {
  * Purpose : Decide what the agent does with worker mode.
  *
  *           With the setting off the answer is off, whatever the version. With
- *           the setting auto, worker mode is instrumented from v1.11.2, the
- *           oldest version the agent supports, and unsupported below that.
- *           With the setting on, it is instrumented from v1.2.4, the oldest
- *           version it can work with, and also when the version is unknown,
- *           as on a custom build, and unsupported only below v1.2.4. The two
- *           floors are fixed, not tied to the latest release.
+ *           the setting auto, and with auto_from_on, which is auto, worker mode
+ *           is instrumented from v1.11.2, the oldest version the agent
+ *           supports, and unsupported below that. An unknown version (NULL,
+ *           empty or unparseable) is unsupported under auto. With the setting
+ *           force, it is instrumented from v1.2.4, the oldest version the
+ *           agent can work with, and also when the version is unknown, as on a
+ *           custom build, and unsupported only below v1.2.4. The two floors
+ *           are fixed, not tied to the latest release.
+ *
+ *           "Forced" is not a mode: a forced worker thread behaves exactly as
+ *           an instrumented one, so the answer is instrumented, and the
+ *           out-parameter tells the two apart.
  *
  * Params  : 1. The setting.
  *           2. The version as read from FrankenPHP, which may be NULL. It is
  *              parsed by nr_php_frankenphp_parse_version().
+ *           3. Where to store whether the setting force made the difference.
+ *              It is set to false on entry, and to true only when the answer is
+ *              instrumented and the version is unknown or below v1.11.2. May
+ *              be NULL.
  *
  * Returns : What the agent does.
  */
 extern nr_php_frankenphp_mode_t nr_php_frankenphp_mode_for(
     nr_php_frankenphp_setting_t setting,
-    const char* version);
+    const char* version,
+    bool* forced);
 
 /* What the agent takes the current thread for, in this script run. */
 typedef enum {

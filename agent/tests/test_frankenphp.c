@@ -725,6 +725,28 @@ static void pass_if_unsupported_warnings(const char* msg,
 }
 
 /*
+ * Passes if the warning that a worker thread runs on a FrankenPHP version that
+ * the setting force instruments although it is unsupported, naming the version
+ * as read, was logged the given number of times.
+ */
+static void pass_if_forced_warnings(const char* msg,
+                                    size_t expected,
+                                    const char* version) {
+  char* warning = nr_formatf(
+      "FrankenPHP '%s' isn't supported in worker mode; "
+      "with " NR_PHP_FRANKENPHP_INI_WORKER_MODE
+      "=force the agent instruments "
+      "it anyway",
+      version);
+
+  tlib_pass_if_size_t_equal(msg, expected, log_count(warning));
+  nr_free(warning);
+}
+
+/* What is logged, once per process, when the setting on is read as auto. */
+#define ON_MEANS_AUTO_WARNING "(or 1, true, yes) is read as auto"
+
+/*
  * Whether the metric that says RINIT took a worker thread for classic mode is
  * pending on the thread.
  */
@@ -2951,7 +2973,6 @@ static bool unsupported_pending(void) {
 static void test_worker_mode_metric(void) {
   static const char unknown_metric[]
       = NR_PHP_FRANKENPHP_METRIC_WORKER_MODE "unknown";
-  static const char unknown_info[] = "can't read FrankenPHP's version 'dev'";
 
   engine_create("");
   request_start(FAKE_CALL);
@@ -2970,8 +2991,8 @@ static void test_worker_mode_metric(void) {
   request_end();
   engine_destroy();
 
-  /* An unknown version, which the setting on instruments. */
-  engine_create_version(WORKER_MODE_INI("on"), "dev");
+  /* An unknown version, which the setting force instruments. */
+  engine_create_version(WORKER_MODE_INI("force"), "dev");
   request_start(FAKE_CALL);
   tlib_php_request_eval(
       "$cb = function () { return 1; };"
@@ -2980,10 +3001,6 @@ static void test_worker_mode_metric(void) {
                             captured_count);
   pass_if_carries("unknown version: the request", &captured[1], unknown_metric);
   request_end();
-  request_start(FAKE_RETURN_ONLY);
-  request_end();
-  tlib_pass_if_size_t_equal("unknown version: logged once per process", 1,
-                            log_count(unknown_info));
   engine_destroy();
 
   /* A replacement that newrelic_set_appname() begins during the request. */
@@ -3186,7 +3203,7 @@ static void test_unsupported_version(void) {
   static const unsupported_case_t cases[] = {
       {"v1.11.1", "", "auto", UNSUPPORTED_METRIC_V1_11_1},
       {"dev", "", "auto", NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "dev"},
-      {"v1.2.3", WORKER_MODE_INI("on"), "on",
+      {"v1.2.3", WORKER_MODE_INI("force"), "force",
        NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "v1.2.3"},
       /*
        * The patch doesn't fit in an int, so the version is unknown, but its
@@ -3362,12 +3379,19 @@ static void test_pending_flags_cleared_at_next_rinit(void) {
   engine_destroy();
 }
 
-/* With the setting on, v1.2.4, the technical floor, is instrumented. */
-static void test_on_allows_technical_floor(void) {
+/*
+ * With the setting force, v1.2.4, the technical floor, is instrumented, and so
+ * is an unknown version. Each worker lifetime on a version below the support
+ * floor logs a warning, naming the version as read. A supported version logs
+ * none.
+ */
+static void test_force_allows_technical_floor(void) {
   static const char version_metric[]
       = NR_PHP_FRANKENPHP_METRIC_WORKER_MODE "1.2.4";
+  static const char* const forced_versions[] = {"dev", "v1.2.4"};
+  size_t i;
 
-  engine_create_version(WORKER_MODE_INI("on"), "v1.2.4");
+  engine_create_version(WORKER_MODE_INI("force"), "v1.2.4");
   request_start(FAKE_CALL);
   tlib_php_request_eval(two_counted_calls);
 
@@ -3386,6 +3410,113 @@ static void test_on_allows_technical_floor(void) {
 
   request_end();
   engine_destroy();
+
+  /* One warning per worker lifetime, two lifetimes in each engine. */
+  for (i = 0; i < CASE_COUNT(forced_versions); i++) {
+    const char* version = forced_versions[i];
+    char msg[128];
+
+    engine_create_version(WORKER_MODE_INI("force"), version);
+
+    request_start(FAKE_CALL);
+    tlib_php_request_eval(two_counted_calls);
+    snprintf(msg, sizeof(msg), "force %s: instrumented in lifetime 1", version);
+    tlib_pass_if_size_t_equal(msg, 3, captured_count);
+    snprintf(msg, sizeof(msg), "force %s: a warning after lifetime 1", version);
+    pass_if_forced_warnings(msg, 1, version);
+    request_end();
+
+    request_start(FAKE_CALL);
+    tlib_php_request_eval(two_counted_calls);
+    snprintf(msg, sizeof(msg), "force %s: instrumented in lifetime 2", version);
+    tlib_pass_if_size_t_equal(msg, 3, captured_count);
+    request_end();
+    snprintf(msg, sizeof(msg), "force %s: a warning per worker lifetime",
+             version);
+    pass_if_forced_warnings(msg, 2, version);
+
+    engine_destroy();
+  }
+
+  /* A supported version needs no forcing, so it logs nothing. */
+  engine_create_version(WORKER_MODE_INI("force"), "v1.11.2");
+  request_start(FAKE_CALL);
+  tlib_php_request_eval(two_counted_calls);
+  tlib_pass_if_size_t_equal("force v1.11.2: instrumented", 3, captured_count);
+  request_end();
+  pass_if_forced_warnings("force v1.11.2: no warning", 0, "v1.11.2");
+  tlib_pass_if_size_t_equal("force v1.11.2: nothing logged as unsupported", 0,
+                            log_count("isn't supported in worker mode"));
+  engine_destroy();
+}
+
+/*
+ * The setting on, which an INI file can also spell 1, true and yes, is read as
+ * auto: v1.11.1 is unsupported and v1.13.1 is instrumented. The agent says so
+ * once per process, when the first worker thread decides its mode, and never
+ * on a classic-mode request.
+ */
+static void test_on_means_auto(void) {
+  static const char* const settings[] = {
+      WORKER_MODE_INI("on"),
+      WORKER_MODE_INI("\"true\""),
+  };
+  size_t i;
+
+  for (i = 0; i < CASE_COUNT(settings); i++) {
+    const char* ini = settings[i];
+    char msg[128];
+
+    /* Unsupported: the bootstrap only, with the warning once over two
+       worker lifetimes. */
+    engine_create_version(ini, "v1.11.1");
+    request_start(FAKE_CALL);
+    tlib_php_request_eval(two_counted_calls);
+    snprintf(msg, sizeof(msg), "on, v1.11.1, setting %zu: the bootstrap only",
+             i);
+    tlib_pass_if_size_t_equal(msg, 1, captured_count);
+    pass_if_carries("on, v1.11.1: the unsupported metric", &captured[0],
+                    UNSUPPORTED_METRIC_V1_11_1);
+    pass_if_unsupported_warnings("on, v1.11.1: the warning names auto", 1,
+                                 "v1.11.1", "auto");
+    request_end();
+
+    request_start(FAKE_CALL);
+    tlib_php_request_eval(two_counted_calls);
+    tlib_pass_if_size_t_equal("on, v1.11.1: lifetime 2: the bootstrap only", 1,
+                              captured_count);
+    request_end();
+    snprintf(msg, sizeof(msg),
+             "on, setting %zu: logged once over two lifetimes", i);
+    tlib_pass_if_size_t_equal(msg, 1, log_count(ON_MEANS_AUTO_WARNING));
+    pass_if_forced_warnings("on, v1.11.1: nothing is forced", 0, "v1.11.1");
+    engine_destroy();
+
+    /* Supported: the requests are recorded. */
+    engine_create_version(ini, "v1.13.1");
+    request_start(FAKE_CALL);
+    tlib_php_request_eval(two_counted_calls);
+    snprintf(msg, sizeof(msg),
+             "on, v1.13.1, setting %zu: bootstrap plus two requests", i);
+    tlib_pass_if_size_t_equal(msg, 3, captured_count);
+    tlib_fail_if_str_equal("on, v1.13.1: request 1", BOOTSTRAP_TXN_NAME,
+                           captured[1].name);
+    tlib_fail_if_str_equal("on, v1.13.1: request 2", BOOTSTRAP_TXN_NAME,
+                           captured[2].name);
+    request_end();
+    snprintf(msg, sizeof(msg), "on, v1.13.1, setting %zu: logged once", i);
+    tlib_pass_if_size_t_equal(msg, 1, log_count(ON_MEANS_AUTO_WARNING));
+    engine_destroy();
+
+    /* A classic-mode request decides no worker mode, so it logs nothing. */
+    engine_create_version(ini, "v1.11.1");
+    request_start_as(RUN_CLASSIC, FAKE_RETURN_ONLY);
+    request_end();
+    snprintf(msg, sizeof(msg), "on, classic mode, setting %zu: nothing logged",
+             i);
+    tlib_pass_if_size_t_equal(msg, 0, log_count(ON_MEANS_AUTO_WARNING));
+    engine_destroy();
+  }
 }
 
 /*
@@ -4119,7 +4250,8 @@ void test_main(void* p NRUNUSED) {
   test_unsupported_failed_boot();
   test_unsupported_version();
   test_pending_flags_cleared_at_next_rinit();
-  test_on_allows_technical_floor();
+  test_force_allows_technical_floor();
+  test_on_means_auto();
   test_canary_unsupported();
   test_canary_with_setting_off();
   test_version_changes_on_minit();
