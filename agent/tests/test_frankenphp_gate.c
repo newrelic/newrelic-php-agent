@@ -840,8 +840,8 @@ static size_t log_count(const char* text) {
  * Each value is written after the = exactly as it would be in a php.ini, so
  * the unquoted ones go through the INI parser's keyword rewriting first: it
  * hands the handler "1" for on, yes and true, and an empty string for off, no,
- * false and none. An empty value is therefore off, not auto. A quoted value
- * reaches the handler as written.
+ * false, none and null. An empty value is therefore off, not auto. A quoted
+ * value reaches the handler as written.
  */
 static void test_ini_worker_mode(void) {
   static const ini_row_t rows[] = {
@@ -870,12 +870,13 @@ static void test_ini_worker_mode(void) {
       {"force", NR_PHP_FRANKENPHP_SETTING_FORCE},
       {"FORCE", NR_PHP_FRANKENPHP_SETTING_FORCE},
       {"\"Force\"", NR_PHP_FRANKENPHP_SETTING_FORCE},
-      /* Unquoted, off, no, false and none reach the handler as an empty value,
-         which is off. */
+      /* Unquoted, off, no, false, none and null reach the handler as an empty
+         value, which is off. */
       {"OFF", NR_PHP_FRANKENPHP_SETTING_OFF},
       {"no", NR_PHP_FRANKENPHP_SETTING_OFF},
       {"false", NR_PHP_FRANKENPHP_SETTING_OFF},
       {"none", NR_PHP_FRANKENPHP_SETTING_OFF},
+      {"null", NR_PHP_FRANKENPHP_SETTING_OFF},
       /* The parser hands 0 over as "0", which is off too. */
       {"0", NR_PHP_FRANKENPHP_SETTING_OFF},
       /* Quoted, the words are off too. Refused, they would leave the default,
@@ -885,6 +886,8 @@ static void test_ini_worker_mode(void) {
       {"\"FALSE\"", NR_PHP_FRANKENPHP_SETTING_OFF},
       {"\"no\"", NR_PHP_FRANKENPHP_SETTING_OFF},
       {"\"none\"", NR_PHP_FRANKENPHP_SETTING_OFF},
+      {"\"null\"", NR_PHP_FRANKENPHP_SETTING_OFF},
+      {"\"NULL\"", NR_PHP_FRANKENPHP_SETTING_OFF},
       {"auto", NR_PHP_FRANKENPHP_SETTING_AUTO},
       {"\"AUTO\"", NR_PHP_FRANKENPHP_SETTING_AUTO},
   };

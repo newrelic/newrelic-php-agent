@@ -1744,17 +1744,18 @@ static PHP_INI_MH(nr_framework_mh) {
 #ifdef ZTS
 /*
  * newrelic.frankenphp.worker_mode is "auto", "force" or "off", in any case.
- * "on", "1", "true" and "yes" are read as auto, and "false", "no", "none", "0"
- * and an empty value as off.
+ * "on", "1", "true" and "yes" are read as auto, and "false", "no", "none",
+ * "null", "0" and an empty value as off.
  *
  * PHP's INI parser rewrites an unquoted on, yes or true to "1", and an
  * unquoted off, no, false, none or null to an empty string, before the handler
  * runs. A quoted value reaches the handler as written, so the handler matches
- * the words too. It can't tell "off" from an unquoted off, and takes an empty
- * value for off, as nr_recordsql_mh takes an empty value for off. Mapping the
- * empty value to auto instead would leave worker mode recording for an
- * administrator who turned it off. For the same reason "0", which is what the
- * parser hands over for 0, quoted or not, is off too.
+ * the words too, and a quoted value means what the unquoted one does. It
+ * can't tell "off" from an unquoted off, and takes an empty value for off, as
+ * nr_recordsql_mh takes an empty value for off. Mapping the empty value to
+ * auto instead would leave worker mode recording for an administrator who
+ * turned it off. For the same reason "0", which is what the parser hands over
+ * for 0, quoted or not, is off too.
  *
  * "on" isn't allowed to mean force: a boolean-looking value would then opt
  * into versions the agent doesn't support without saying so. It is read as
@@ -1782,7 +1783,8 @@ static PHP_INI_MH(nr_frankenphp_worker_mode_mh) {
   } else if (0 == nr_stricmp(NEW_VALUE, "off")
              || 0 == nr_stricmp(NEW_VALUE, "false")
              || 0 == nr_stricmp(NEW_VALUE, "no")
-             || 0 == nr_stricmp(NEW_VALUE, "none")) {
+             || 0 == nr_stricmp(NEW_VALUE, "none")
+             || 0 == nr_stricmp(NEW_VALUE, "null")) {
     val = NR_PHP_FRANKENPHP_SETTING_OFF;
   } else if (0 == nr_stricmp(NEW_VALUE, "auto")) {
     val = NR_PHP_FRANKENPHP_SETTING_AUTO;

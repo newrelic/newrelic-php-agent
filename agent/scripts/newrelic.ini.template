@@ -697,8 +697,8 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;          restart, when the first worker thread decides its mode, so a
 ;          server that runs only classic mode never logs it. They don't
 ;          mean "force", so that a configuration can't opt into versions the
-;          agent doesn't support by accident. "off", 0, "false", "no", "none"
-;          and an empty value mean "off", with or without quotes.
+;          agent doesn't support by accident. "off", 0, "false", "no", "none",
+;          "null" and an empty value mean "off", with or without quotes.
 ;
 ;          PHP reads an unquoted on, yes or true as 1, and an unquoted off,
 ;          no, false, none or null as an empty value, and the agent accepts
