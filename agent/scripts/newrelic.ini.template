@@ -666,9 +666,9 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ; Scope  : system
 ; Default: "auto"
 ; Info   : Sets whether the agent instruments FrankenPHP worker mode. It has
-;          an effect only when PHP runs under FrankenPHP in worker mode, which
-;          needs PHP 8.3 or later built with ZTS. The value is
-;          case-insensitive.
+;          an effect only when PHP runs under FrankenPHP in worker mode. The
+;          agent supports FrankenPHP only on ZTS builds of PHP 8.3 or later.
+;          The value is case-insensitive.
 ;
 ;          "auto" instruments worker mode from FrankenPHP v1.11.2. On an
 ;          earlier version, or on one the agent can't read, it doesn't.
@@ -683,7 +683,8 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;          before v1.2.4 are never instrumented.
 ;
 ;          On a version that isn't instrumented, the agent still records the
-;          worker script's bootstrap transaction and logs a warning, but
+;          worker script's bootstrap transaction, and any transaction the
+;          script begins outside a worker request, and logs a warning, but
 ;          records no worker request transactions.
 ;
 ;          "off" records nothing on worker threads and leaves classic mode
@@ -691,8 +692,10 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;          newrelic_start_transaction() return false on worker threads.
 ;
 ;          "on", 1, "yes" and "true" mean "auto". The agent logs a warning
-;          once per process, when the first worker thread decides its mode,
-;          so a server that runs only classic mode never logs it. They don't
+;          once each time PHP starts, including after a configuration reload
+;          and, from FrankenPHP v1.12.5, after opcache_reset() or a worker
+;          restart, when the first worker thread decides its mode, so a
+;          server that runs only classic mode never logs it. They don't
 ;          mean "force", so that a configuration can't opt into versions the
 ;          agent doesn't support by accident. "off", 0, "false", "no", "none"
 ;          and an empty value mean "off", with or without quotes.

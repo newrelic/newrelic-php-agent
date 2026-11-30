@@ -11,15 +11,24 @@
  * zend_call_function returns: argument parsing, the not-in-worker-mode throw
  * and the callback call. The agent's own code runs before the real function,
  * on the callback's frame, and after the real function returns, when it ends
- * the request's transaction. Most tests check when that transaction ends.
+ * the request's transaction. Many tests check when that transaction ends.
  *
- * For the tests of what the transaction records from the rest of the
- * request, one mode also copies the parts of FrankenPHP's request setup and
- * teardown that the agent reads: the request method, reporting an uncaught
- * exception and flushing the output. Another gives the request the data that
- * a transaction takes from the superglobals: the request URI, a queue start
- * and a request parameter. Nothing else of FrankenPHP's request handling is
- * copied.
+ * The rest test the gate (php_frankenphp_gate.c) through the request
+ * handling: how RINIT classifies a script run, which request_start_as() sets
+ * up, the setting, and the FrankenPHP version, which engine_create_version()
+ * sets, with the version and outcome metrics and the metric that says RINIT
+ * missed a worker thread.
+ *
+ * Beyond the call itself, the fake models only what the agent can observe of
+ * FrankenPHP's request handling:
+ *   - the parts of request setup and teardown that the agent reads: the
+ *     request method, reporting an uncaught exception and flushing the output;
+ *   - the data that a transaction takes from the superglobals: the request
+ *     URI, a queue start, a request parameter and, optionally, inbound
+ *     distributed tracing, CAT and Synthetics headers;
+ *   - user code that the bootstrap teardown runs inside the first call,
+ *     after the agent's wrapper;
+ *   - the wait for a request, before the callback is called.
  */
 #include "tlib_php.h"
 
@@ -892,7 +901,7 @@ static void pass_if_unsupported_warnings(const char* msg,
 
 /*
  * Passes if the warning that a worker thread runs on a FrankenPHP version that
- * the setting force instruments although it is unsupported, naming the version
+ * worker_mode=force instruments although it is unsupported, naming the version
  * as read, was logged the given number of times.
  */
 static void pass_if_forced_warnings(const char* msg,
@@ -910,7 +919,7 @@ static void pass_if_forced_warnings(const char* msg,
 }
 
 /*
- * What is logged, at warning, once per process, when the setting on is read as
+ * What is logged, at warning, once per MINIT, when worker_mode=on is read as
  * auto: the whole line after the log's timestamp, pid and tid.
  */
 #define ON_MEANS_AUTO_WARNING                                             \
@@ -1220,8 +1229,9 @@ static void test_bootstrap_ended_early_is_sent(void) {
 
 /*
  * A worker script that fails before its first frankenphp_handle_request()
- * call still sends its bootstrap transaction, at the end of the script run,
- * under the name RINIT gave it and with the error.
+ * call, simulated with newrelic_notice_error(), still sends its bootstrap
+ * transaction, at the end of the script run, under the name RINIT gave it and
+ * with the error.
  */
 static void test_failed_boot_recorded_as_bootstrap(void) {
   engine_create("");
@@ -1651,7 +1661,7 @@ static void test_classic_runs_keep_their_transaction(void) {
 
 /*
  * The two ways in which the signals can disagree are each logged at info,
- * once per process, with the URI that RINIT saw where it matters. A run with
+ * once per MINIT, with the URI that RINIT saw where it matters. A run with
  * neither signal is an ordinary classic-mode run, and logs neither line. The
  * second run of each kind has another URI, so that a line logged again would
  * show.
@@ -2080,7 +2090,8 @@ static void test_api_calls_inside_callback(void) {
  * no license key is configured, and the request handler begins one with
  * newrelic_start_transaction() and tlib's default license key. That
  * transaction is the request's: it's ended when frankenphp_handle_request
- * returns, not at the next call, where it would be ended as the bootstrap one.
+ * returns, not at the next call, where it would be ended as one begun after a
+ * request: a background job.
  */
 static void test_api_started_txn_after_failed_begin(void) {
   engine_create("newrelic.license=\n");
@@ -2156,7 +2167,8 @@ static void test_callback_throws(void) {
    * same handler reused as real worker loops do. The checks at the
    * boundaries show the wrapper ended the throwing request's transaction
    * before the next call; the total alone would not, because a transaction
-   * still open at the next call is ended and sent as the bootstrap one.
+   * still open at the next call is ended there and sent under the outside
+   * handle_request name.
    */
   engine_create("");
   request_start(FAKE_CALL);
@@ -2455,8 +2467,8 @@ static void test_loop_body_txn_named_by_framework_keeps_its_name(void) {
  * For a request handler that the begin handler never sees, only the return
  * confirms the thread. By then FrankenPHP has set up the first request, so the
  * open transaction has recorded it, and it is discarded. The discard doesn't
- * consume the metric that says RINIT missed the thread, so the thread's next
- * transaction carries it.
+ * consume the metric that says RINIT missed the thread, so it stays pending,
+ * for the thread's next transaction.
  */
 static void test_confirmed_by_return(void) {
   size_t trampolines = 0;
@@ -2525,7 +2537,9 @@ static void test_confirmed_by_return(void) {
 
   /*
    * The request handler replaces the open transaction during the first call.
-   * The replacement has recorded the first request too, so it is discarded.
+   * It is a __call trampoline, which the begin handler never sees, so only the
+   * return confirms the thread, and by then the replacement has recorded the
+   * first request too, so it is discarded.
    */
   engine_create("");
   request_start_web_as(RUN_BOOTSTRAP_URI_NO_ENV, FAKE_CALL);
@@ -2913,11 +2927,11 @@ static void test_named_bootstrap_replacement_is_background(void) {
 }
 
 /*
- * A worker script that fails before its first call, after
- * newrelic_set_appname() replaced the RINIT transaction, which it discards by
- * default, is still recorded as the bootstrap. The replacement is unnamed, and
- * it is sent at the end of the script run, with the bootstrap name and the
- * error.
+ * A worker script that fails before its first call, simulated with
+ * newrelic_notice_error(), after newrelic_set_appname() replaced the RINIT
+ * transaction, which it discards by default, is still recorded as the
+ * bootstrap. The replacement is unnamed, and it is sent at the end of the
+ * script run, with the bootstrap name and the error.
  */
 static void test_failed_boot_after_set_appname(void) {
   engine_create("");
@@ -3019,8 +3033,8 @@ static void test_txn_begun_in_bootstrap_teardown_is_discarded(void) {
  * and none is yet. The begin handler discards it before it checks the mode,
  * as on an instrumented thread. Kept open, request 1 would run into it, and
  * the end of the call would send it with request 1's segments, its uncaught
- * exception and its request data, although an unsupported worker sends only
- * its bootstrap.
+ * exception and its request data, although an unsupported worker records no
+ * worker request transactions.
  */
 static void test_txn_begun_in_bootstrap_teardown_unsupported(void) {
   size_t i;
@@ -3254,7 +3268,7 @@ static void test_requests_started_on_canary_thread(void) {
 /*
  * The wrapper records the first call also when no transaction was open for
  * it to end. Here no license key is configured, so neither RINIT nor the
- * begin handler begins one, as on a cold start before the app is connected.
+ * begin handler begins one, as when the app isn't connected to the daemon yet.
  * A transaction that the worker script starts after call 1 is sent at call 2
  * as an outside handle_request one, not as the bootstrap.
  */
@@ -3917,7 +3931,7 @@ static void test_setting_off(void) {
   }
   tlib_pass_if_size_t_equal("off: both trampoline cases ran", 2, trampolines);
 
-  tlib_pass_if_size_t_equal("off: logged once per process", 1,
+  tlib_pass_if_size_t_equal("off: logged once per MINIT", 1,
                             log_count(off_info));
 
   /* Classic mode, in the same engine. */
@@ -3931,10 +3945,11 @@ static void test_setting_off(void) {
 }
 
 /*
- * An unsupported worker script whose boot fails before its first call sends
- * its bootstrap at the end of the script run, after RSHUTDOWN, and the
- * bootstrap carries the unsupported metric. If RSHUTDOWN cleared the pending
- * metrics, this transaction would lose it.
+ * An unsupported worker script whose boot fails before its first call,
+ * simulated with newrelic_notice_error(), sends its bootstrap at the end of
+ * the script run, after RSHUTDOWN, and the bootstrap carries the unsupported
+ * outcome. If RSHUTDOWN cleared the thread's outcome, this transaction, sent
+ * after RSHUTDOWN, would lose it.
  */
 static void test_unsupported_failed_boot(void) {
   engine_create_version("", "v1.11.1");
@@ -4132,8 +4147,8 @@ static void test_unsupported_version(void) {
 }
 
 /*
- * The unsupported warning says why the version is unsupported, and names the
- * setting force as a way to instrument it only where force helps: not below
+ * The unsupported warning says why the version is unsupported, and names
+ * worker_mode=force as a way to instrument it only where force helps: not below
  * v1.2.4, which worker mode can't instrument at all.
  */
 static void test_unsupported_warning_says_why(void) {
@@ -4209,7 +4224,7 @@ static void test_pending_flags_cleared_at_next_rinit(void) {
 }
 
 /*
- * With the setting force, v1.2.4, the technical floor, is instrumented, and so
+ * With worker_mode=force, v1.2.4, the technical floor, is instrumented, and so
  * is an unknown version. Each worker lifetime on a version below the support
  * floor logs a warning, naming the version as read. A supported version logs
  * none. The forced outcome, not the version metric, which every FrankenPHP
@@ -4293,9 +4308,9 @@ static void test_force_allows_technical_floor(void) {
 }
 
 /*
- * The setting on, which an INI file can also spell 1, true and yes, is read as
+ * worker_mode=on, which an INI file can also spell 1, true and yes, is read as
  * auto: v1.11.1 is unsupported and v1.13.1 is instrumented. The agent says so
- * once per process, when the first worker thread decides its mode, and never
+ * once per MINIT, when the first worker thread decides its mode, and never
  * on a classic-mode request.
  */
 static void test_on_means_auto(void) {
@@ -4309,8 +4324,8 @@ static void test_on_means_auto(void) {
     const char* ini = settings[i];
     char msg[128];
 
-    /* Unsupported: the bootstrap only, with the warning once over two
-       worker lifetimes. */
+    /* Unsupported: the bootstrap only, with the on-means-auto line once over
+       two worker lifetimes. */
     engine_create_version(ini, "v1.11.1");
     request_start(FAKE_CALL);
     tlib_php_request_eval(two_counted_calls);
@@ -4364,8 +4379,9 @@ static void test_on_means_auto(void) {
 /*
  * A thread that RINIT took for classic mode, on an unsupported version. The
  * begin handler confirms it as a worker thread before request 1 runs, and
- * sends the RINIT transaction as the bootstrap, which consumes the pending
- * metrics: the unsupported one and the one that says RINIT missed the thread.
+ * sends the RINIT transaction as the bootstrap. It carries the unsupported
+ * outcome and detectedLate, and its send consumes detectedLate, the only
+ * pending metric.
  * The confirmation decides the mode, so neither call begins a transaction.
  */
 static void test_canary_unsupported(void) {
@@ -4480,8 +4496,9 @@ static void test_canary_with_setting_off(void) {
 }
 
 /*
- * MINIT runs again on a server reload, and the mode and the outcome follow
- * the version it reads then.
+ * MINIT runs again on a server reload, and, from FrankenPHP v1.12.5, when
+ * rebootAllThreads() restarts PHP for opcache_reset() or a worker restart. The
+ * mode and the outcome follow the version it reads then.
  */
 static void test_version_changes_on_minit(void) {
   engine_create("");
@@ -4523,6 +4540,12 @@ static void test_version_changes_on_minit(void) {
 /* }}} */
 
 /* {{{ A worker thread that RINIT missed */
+
+/*
+ * The tests call such a thread a canary thread: RINIT took it for classic
+ * mode, and a later call to frankenphp_handle_request shows that it is a
+ * worker thread.
+ */
 
 /*
  * Passes if the capture has none of the request data that
@@ -4960,7 +4983,7 @@ static void test_detected_late_whatever_rinit_saw(void) {
  * newrelic_set_appname() in a bootstrap that RINIT missed discards the RINIT
  * transaction, by default, and begins a replacement, which records the rest
  * of the bootstrap. The replacement is sent as the bootstrap when request 1's
- * handler begins, and carries the metric. Captured: [0] the replacement, [1]
+ * handler begins, and carries detectedLate. Captured: [0] the replacement, [1]
  * request 1, [2] the outside handle_request transaction, [3] request 2.
  */
 static void test_canary_after_set_appname(void) {
@@ -5019,8 +5042,8 @@ static void test_canary_named_bootstrap(void) {
 }
 
 /*
- * RINIT began no transaction, because the app wasn't connected yet, as on a
- * cold start. The confirmation still makes the metric pending, for the next
+ * RINIT began no transaction, because the app wasn't connected to the daemon
+ * yet. The confirmation still makes the metric pending, for the next
  * transaction the thread sends. Here the app is still backing off when
  * request 1 begins, so nothing is sent, and the metric stays pending.
  */
@@ -5105,9 +5128,10 @@ static void seed_composer_scan(void) {
 /*
  * The bootstrap scans the Composer packages once, when it loads the
  * autoloader, and a worker thread doesn't scan again. When only the return of
- * call 1 confirms a thread that RINIT took for classic mode, the RINIT
- * transaction is discarded, and the scan must outlive it: the next transaction
- * the thread sends, here one begun between calls 1 and 2, pulls it.
+ * call 1 confirms a thread that RINIT took for classic mode, here because the
+ * request handler is a __call trampoline, the RINIT transaction is discarded,
+ * and the scan must outlive it: the next transaction the thread sends, here
+ * one begun between calls 1 and 2, pulls it.
  */
 static void test_confirmed_by_return_keeps_composer_scan(void) {
   engine_create("");

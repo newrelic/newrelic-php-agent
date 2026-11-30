@@ -18,7 +18,7 @@
 #ifdef ZTS
 
 /*
- * agent-specs limits a metric name to 255 bytes. Neither the agent nor the
+ * New Relic limits a metric name to 255 bytes. Neither the agent nor the
  * daemon checks it, so make sure that a renamed prefix can't break it. The
  * longest version segment is a parsed X.Y.Z with three INT_MAXs: three times
  * ten digits and two dots, longer than the cut of a version that doesn't
@@ -144,9 +144,10 @@ static nr_php_frankenphp_version_kind_t nr_php_frankenphp_read_version(
 }
 
 /*
- * The log-once flags, one for each kind of line. They are process-wide and
- * read on every classic-mode RINIT on every thread, so they are synchronised
- * with the compiler's atomic built-ins and no lock.
+ * The log-once flags, one for each kind of line. They are process-wide, and a
+ * misconfigured FRANKENPHP_WORKER makes every classic-mode RINIT on every
+ * thread read one, so they are synchronised with the compiler's atomic
+ * built-ins and no lock.
  *
  * The built-ins are only lock free for a flag that the CPU can read and write
  * in one access. A type that needed libatomic would be a link error at best, so
@@ -209,7 +210,7 @@ bool nr_php_frankenphp_log_once(nr_php_frankenphp_log_once_t what) {
  * gives it, so it has no leading slash. An HTTP request's has one, an
  * OPTIONS * request's is *, and an embedding program or a run with no request
  * has an empty one or none. The agent takes those for classic mode, which is
- * the safe direction: it keeps today's behaviour.
+ * the safe direction: the run is recorded as on any other SAPI.
  */
 static bool nr_php_frankenphp_uri_is_bootstrap_shaped(const char* request_uri) {
   if (NULL == request_uri || '\0' == request_uri[0]) {
@@ -382,7 +383,7 @@ static const char* nr_php_frankenphp_setting_name(
  * Logs, at warning, that the agent records no worker request transactions in
  * this worker lifetime, because the setting doesn't allow the version.
  *
- * The text says why the version is unsupported, and names the setting force
+ * The text says why the version is unsupported, and names worker_mode=force
  * only where force helps. It doesn't for a version below the technical floor,
  * which worker mode can't instrument at all, under force too. The others are
  * a version that isn't X.Y.Z, which a source build or a static build without a
@@ -434,10 +435,10 @@ static void nr_php_frankenphp_log_unsupported(
  *
  * A version that the setting doesn't allow is logged at warning once per
  * worker lifetime, whether or not a transaction began. A version that only
- * the setting force instruments is logged the same way. Both warnings name
+ * worker_mode=force instruments is logged the same way. Both warnings name
  * the version as read, not as the metrics render it, because a support
- * engineer needs the exact string. The setting off, and the setting on that
- * is read as auto, are logged once per process.
+ * engineer needs the exact string. worker_mode=off, and worker_mode=on, which
+ * is read as auto, are logged once per MINIT.
  */
 static void nr_php_frankenphp_decide_mode(void) {
   nr_php_frankenphp_setting_t setting
@@ -492,8 +493,10 @@ static void nr_php_frankenphp_decide_mode(void) {
  *
  * The variable is read from $_SERVER first. Only when it isn't there and the
  * URI is bootstrap-shaped is it read from the SAPI's environment, the one case
- * in which that can change the answer. On FrankenPHP v1.11.2 sapi_getenv() is
- * a call into Go, too costly for every classic-mode RINIT.
+ * in which it can make the run a worker bootstrap. Skipping it otherwise can
+ * only miss the info line for FRANKENPHP_WORKER=1 on a URI that isn't
+ * bootstrap-shaped. On FrankenPHP v1.11.2 sapi_getenv() is a call into Go,
+ * too costly for every classic-mode RINIT.
  */
 static nr_php_frankenphp_run_t nr_php_frankenphp_rinit_classify(
     const char* request_uri) {

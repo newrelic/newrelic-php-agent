@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * The gate decides whether the agent instruments FrankenPHP's worker mode. It
- * keeps what it learns about the FrankenPHP process, which the agent reads at
- * every MINIT, and the helpers that read it.
+ * keeps what the agent learns about the FrankenPHP process at every MINIT, and
+ * the helpers that read it.
  */
 
 #ifndef PHP_FRANKENPHP_GATE_H
@@ -18,9 +18,9 @@
 
 /*
  * The names. Each is defined here and nowhere else, and the code and the tests
- * use these macros, so renaming one means changing only this header. The INI
- * setting is the exception: agent/scripts/newrelic.ini.template and some
- * comments spell its name out too.
+ * use these macros, so renaming one means changing this header, plus any
+ * comment that spells the name out. The INI setting's name is spelled out in
+ * agent/scripts/newrelic.ini.template too.
  *
  * Each name that ends in / is a prefix, which
  * nr_php_frankenphp_version_metric_name() follows with the FrankenPHP version.
@@ -44,7 +44,7 @@
   "Supportability/PHP/FrankenPHP/Worker/Instrumented"
 
 /*
- * A version the agent doesn't support, which the setting force instruments
+ * A version the agent doesn't support, which worker_mode=force instruments
  * anyway. The prefix is followed by the version.
  */
 #define NR_PHP_FRANKENPHP_METRIC_FORCED \
@@ -62,9 +62,10 @@
 
 /*
  * How many bytes of a version that doesn't parse a metric name keeps. A
- * release's version fits, and so do the first 16 hex digits of the git SHA
- * that a static build without a version reports, which are enough to name
- * the commit.
+ * version that parses is rendered as X.Y.Z and never cut. A pre-release
+ * version such as v1.12.0-beta.1 fits, and so do the first 16 hex digits of
+ * the git SHA that a static build without a version reports, which are enough
+ * to name the commit.
  */
 #define NR_PHP_FRANKENPHP_VERSION_METRIC_MAX 16
 
@@ -92,7 +93,7 @@
 
 /*
  * The technical floor: the oldest FrankenPHP version that the agent can
- * instrument worker mode on at all, under the setting force too. The gate's
+ * instrument worker mode on at all, under worker_mode=force too. The gate's
  * floor and the warning for a version below it are both built from these
  * numbers, so the two can't disagree.
  */
@@ -126,7 +127,7 @@
  *     + LOG_FORCE_HINT
  *       no version, or an empty one
  *   FrankenPHP '<version>' + LOG_BELOW_FLOOR + LOG_NO_TRANSACTIONS
- *       a version below v1.2.4, which the setting force doesn't help, so no
+ *       a version below v1.2.4, which worker_mode=force doesn't help, so no
  *       setting and no hint
  */
 #define NR_PHP_FRANKENPHP_LOG_UNSUPPORTED " isn't supported in worker mode"
@@ -217,7 +218,9 @@ typedef enum {
 
 /*
  * Purpose : Tell the caller whether it is the first to log the given line
- *           since the last nr_php_frankenphp_set_process_info().
+ *           since the last nr_php_frankenphp_set_process_info(), which every
+ *           MINIT calls. A process that outlives a MINIT, as on a
+ *           configuration reload, logs each line again after it.
  *
  *           It is thread safe. A misconfigured FRANKENPHP_WORKER makes every
  *           classic-mode RINIT on every thread ask, so once a line has been
@@ -274,7 +277,7 @@ typedef enum {
   NR_PHP_FRANKENPHP_SETTING_OFF,
   /*
    * on, 1, true or yes: read as auto. It is kept apart from auto only so that
-   * the agent can say so in its log, once per process, when the first worker
+   * the agent can say so in its log, once per MINIT, when the first worker
    * thread decides its mode.
    */
   NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON
@@ -298,15 +301,15 @@ typedef enum {
 /*
  * Purpose : Decide what the agent does with worker mode.
  *
- *           With the setting off the answer is off, whatever the version. With
- *           the setting auto, and with auto_from_on, which is auto, worker mode
+ *           With worker_mode=off the answer is off, whatever the version. With
+ *           worker_mode=auto, and with auto_from_on, which is auto, worker mode
  *           is instrumented from v1.11.2, the oldest version the agent
  *           supports, and unsupported below that. An unknown version (NULL,
- *           empty or unparseable) is unsupported under auto. With the setting
- *           force, it is instrumented from v1.2.4, the oldest version the
- *           agent can work with, and also when the version is unknown, as on a
- *           custom build, and unsupported only below v1.2.4. The two floors
- *           are fixed, not tied to the latest release.
+ *           empty or unparseable) is unsupported under auto. With
+ *           worker_mode=force, it is instrumented from v1.2.4, the oldest
+ *           version the agent can work with, and also when the version is
+ *           unknown, as on a custom build, and unsupported only below v1.2.4.
+ *           The two floors are fixed, not tied to the latest release.
  *
  *           "Forced" is not a mode: a forced worker thread behaves exactly as
  *           an instrumented one, so the answer is instrumented, and the
@@ -315,7 +318,7 @@ typedef enum {
  * Params  : 1. The setting.
  *           2. The version as read from FrankenPHP, which may be NULL. It is
  *              parsed by nr_php_frankenphp_parse_version().
- *           3. Where to store whether the setting force made the difference.
+ *           3. Where to store whether worker_mode=force made the difference.
  *              It is set to false on entry, and to true only when the answer is
  *              instrumented and the version is unknown or below v1.11.2. May
  *              be NULL.
@@ -352,7 +355,7 @@ typedef enum {
  *           background job as soon as it begins. Every other run is classic
  *           mode, and its transaction begins as on any other SAPI. Each of
  *           the two ways in which the signals can disagree is logged once per
- *           process.
+ *           MINIT.
  */
 extern void nr_php_frankenphp_rinit(void);
 
@@ -407,7 +410,7 @@ extern nr_php_frankenphp_outcome_t nr_php_frankenphp_thread_outcome(void);
  *
  *           Unless the mode is off, it also makes the detected-late metric
  *           pending, for the next transaction the thread sends. Whatever the
- *           mode, it logs a warning, once per process, with what RINIT saw:
+ *           mode, it logs a warning, once per MINIT, with what RINIT saw:
  *           the run's classification and the request URI.
  */
 extern void nr_php_frankenphp_confirm_worker_thread(void);
@@ -426,8 +429,9 @@ extern void nr_php_frankenphp_gate_rshutdown(void);
  * The supportability metrics that wait for the next transaction the thread
  * sends, as bits. Unlike the version and the outcome, which go on every
  * transaction, each of these goes on one: the next one the thread sends in
- * the worker lifetime, because the transaction that should carry it often
- * doesn't exist when the agent learns of it, as on a cold start.
+ * the worker lifetime, because the transaction that should carry it may not
+ * exist when the agent learns of it: RINIT began none, because the app wasn't
+ * connected to the daemon yet, or the confirmation discards the open one.
  */
 typedef enum {
   /* RINIT took a worker thread for classic mode: Worker/detectedLate. */

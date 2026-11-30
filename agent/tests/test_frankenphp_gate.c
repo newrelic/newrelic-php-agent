@@ -32,11 +32,12 @@ tlib_parallel_info_t parallel_info
 #include <pthread.h>
 
 /*
- * A thread that ts_resource() starts gets an execution timer from PHP, which
- * zend_max_execution_timer_shutdown() deletes. That function isn't ZEND_API,
- * so not every libphp exports it: the devenv one doesn't, and the CI builder
- * images' do, which test_php_minit relies on. The reference is weak, so the
- * test links either way and calls it where it is present.
+ * A thread on which ts_resource() first sets up resources gets an execution
+ * timer from PHP, which zend_max_execution_timer_shutdown() deletes. That
+ * function isn't ZEND_API, so some libphp builds export it and some don't
+ * (test_php_minit.c calls it directly, so it needs one that does). The
+ * reference is weak, so the test links either way, and deletes the timer
+ * where it can. Where it can't, the timer isn't deleted.
  */
 #ifdef ZEND_MAX_EXECUTION_TIMERS
 #pragma weak zend_max_execution_timer_shutdown
@@ -56,8 +57,8 @@ tlib_parallel_info_t parallel_info
 #endif
 
 /*
- * The decided names, spelled out, so that an edit to one of them fails a test
- * instead of changing what customers see.
+ * The names customers see, spelled out, so that an edit to one of them fails
+ * a test instead of changing what customers see.
  */
 static void test_names(void) {
   tlib_pass_if_str_equal("the setting", "newrelic.frankenphp.worker_mode",
@@ -154,8 +155,10 @@ static void test_process_info(void) {
                          NR_PHP_PROCESS_GLOBALS(frankenphp_version));
 
   /*
-   * A second call is what a server reload does: the new version replaces the
-   * old one, and the copy of the old one is freed (valgrind checks that).
+   * A second call is what MINIT running again does, on a server reload or,
+   * from FrankenPHP v1.12.5, when rebootAllThreads() restarts PHP: the new
+   * version replaces the old one, and the copy of the old one is freed
+   * (valgrind checks that).
    */
   nr_php_frankenphp_set_process_info("frankenphp", "v1.13.1");
   tlib_pass_if_int_equal("second call: still frankenphp", 1,
@@ -824,6 +827,12 @@ static size_t log_count(const char* text) {
   return count;
 }
 
+#define TEN_XS "xxxxxxxxxx"
+#define HUNDRED_XS \
+  TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS
+/* An invalid value longer than the 256 bytes of NRP_CONFIG. */
+#define LONG_INVALID_VALUE HUNDRED_XS HUNDRED_XS HUNDRED_XS
+
 /*
  * Creates an engine for each value, so it has to run after the tests that
  * don't use an engine (see the comment at the top of the file).
@@ -834,12 +843,6 @@ static size_t log_count(const char* text) {
  * false and none. An empty value is therefore off, not auto. A quoted value
  * reaches the handler as written.
  */
-#define TEN_XS "xxxxxxxxxx"
-#define HUNDRED_XS \
-  TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS
-/* An invalid value longer than the 256 bytes of NRP_CONFIG. */
-#define LONG_INVALID_VALUE HUNDRED_XS HUNDRED_XS HUNDRED_XS
-
 static void test_ini_worker_mode(void) {
   static const ini_row_t rows[] = {
       /* Not set anywhere: the default. */
@@ -848,7 +851,7 @@ static void test_ini_worker_mode(void) {
          a warning, once, so that the administrator can see why. */
       {"maybe", NR_PHP_FRANKENPHP_SETTING_AUTO, 1},
       {"disabled", NR_PHP_FRANKENPHP_SETTING_AUTO, 1},
-      /* The warning cuts a long value, as NRP_CONFIG does. */
+      /* The warning cuts a long value at NRP_CONFIG's 256 bytes. */
       {LONG_INVALID_VALUE, NR_PHP_FRANKENPHP_SETTING_AUTO, 1},
       /* An empty value, which is also what an unquoted off becomes. */
       {"", NR_PHP_FRANKENPHP_SETTING_OFF},
@@ -911,7 +914,10 @@ static void test_ini_worker_mode(void) {
     tlib_pass_if_int_equal(what, rows[i].expected,
                            NRINI(frankenphp_worker_mode));
 
-    /* A value the handler accepts, the quoted words included, logs nothing. */
+    /*
+     * Each refused value logs the warning once; a value the handler accepts,
+     * the quoted words included, logs nothing.
+     */
     snprintf(what, sizeof(what), "warnings for %s=%s",
              NR_PHP_FRANKENPHP_INI_WORKER_MODE,
              NULL == rows[i].value ? "(no line)" : rows[i].value);

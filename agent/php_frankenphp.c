@@ -78,19 +78,13 @@ typedef struct _nr_php_frankenphp_worker_request_t {
 
   /*
    * When frankenphp_handle_request was called on a thread that RINIT took for
-   * classic mode, relative to the start of the transaction that was open and
+   * classic mode (a canary thread, until a call shows that it is a worker
+   * thread), relative to the start of the transaction that was open and
    * recording then, or 0. FrankenPHP waits for a request before it calls the
-   * request handler, and on a quiet thread that can take hours. When the
-   * begin handler shows that the thread is a worker thread, it sends that
-   * transaction as the bootstrap, stopped at this time instead of after the
-   * wait, unless it discards it, as nr_php_frankenphp_confirm_after_rinit
-   * says. A transaction that isn't recording gets none: one that
-   * newrelic_end_of_transaction() ended has its metrics, apdex and trace
-   * computed already, and moving its stop time would make its event and
-   * trace disagree with them. The begin handler discards it then, unless it
-   * is a background job, which is sent as it ended. The wrapper clears it on
-   * entry, so a call never reads what an earlier one left. RSHUTDOWN clears
-   * it too.
+   * request handler, and on a quiet thread that can take hours, so
+   * nr_php_frankenphp_confirm_after_rinit stops the bootstrap at this time,
+   * not after the wait. The wrapper clears it on entry, so a call never reads
+   * what an earlier one left. RSHUTDOWN clears it too.
    */
   nrtime_t canary_stop_time;
 
@@ -197,31 +191,37 @@ static nr_status_t nr_php_frankenphp_txn_end_without_request_data(
 
 /*
  * Makes a thread that RINIT took for classic mode a worker thread, once a call
- * has shown that it is one, and ends the transaction that is open.
+ * has shown that it is one, and ends the transaction that is open. The rules
+ * for which transaction is sent as the bootstrap and which is discarded are
+ * here; the callers and the fields they pass point to them.
  *
  * The request handler's begin handler can show it before the first worker
- * request runs. Then the open transaction recorded only the worker bootstrap:
- * it is the one RINIT began, or one that the worker script began in its
- * place. It began while the thread was taken for classic mode, so it wasn't
- * marked as a background job when it began. While its name isn't frozen, it
- * is sent as the bootstrap, named as nr_php_frankenphp_name_open_txn names
- * it, which also makes it a background job. One that the worker script made a
- * background job itself is sent too, and keeps its name if that is frozen. It
- * is stopped at stop_time, when frankenphp_handle_request was called, together
- * with the segments that are still open, such as the frame that runs the
- * worker loop, and not after FrankenPHP's wait for a request. stop_time is
- * relative to the transaction that started at txn_start, so it isn't applied
- * to another one. FrankenPHP has set up the first worker request by then, so
- * the transaction is ended without the request data.
+ * request runs, and send_bootstrap is true. Then the open transaction
+ * recorded only the worker bootstrap: it is the one RINIT began, or one that
+ * the worker script began in its place. It began while the thread was taken
+ * for classic mode, so it wasn't marked as a background job when it began.
+ * While its name isn't frozen, it is sent as the bootstrap, named as
+ * nr_php_frankenphp_name_open_txn names it, which also makes it a background
+ * job. One that the worker script made a background job itself is sent too,
+ * and keeps its name if that is frozen. It is stopped at stop_time, when
+ * frankenphp_handle_request was called, together with the segments that are
+ * still open, such as the frame that runs the worker loop, and not after
+ * FrankenPHP's wait for a request. stop_time is relative to the transaction
+ * that started at txn_start, so it isn't applied to another one, and it is 0
+ * for one that wasn't recording: newrelic_end_of_transaction() computed its
+ * metrics, apdex and trace already, and moving its stop time would make its
+ * event and trace disagree with them. FrankenPHP has set up the first worker
+ * request by then, so the transaction is ended without the request data.
  *
- * A web transaction whose name is frozen is discarded instead: the worker
- * script ended it early with newrelic_end_of_transaction(), or the browser
- * agent's footer or a CAT response header froze its name while it was still
- * recording. Its type can't change once its name is frozen, so sent as the
- * bootstrap it would be a web transaction with the first worker request's HTTP
- * status and response headers, which is wrong data. One that the worker script
- * ignored is discarded, as in classic mode. Under off it is discarded too, and
- * the thread records nothing from then on.
+ * The open transaction is discarded instead when:
+ *   - it is a web transaction whose name is frozen. The worker script ended it
+ *     early with newrelic_end_of_transaction(), or the browser agent's footer
+ *     or a CAT response header froze its name while it was still recording.
+ *     Its type can't change once its name is frozen, so sent as the bootstrap
+ *     it would be a web transaction with the first worker request's HTTP
+ *     status and response headers, which is wrong data.
+ *   - the worker script ignored it, as in classic mode.
+ *   - the mode is off. The thread records nothing from then on.
  *
  * Otherwise only the return of the first call shows it, and send_bootstrap is
  * false. Whatever transaction is open is discarded then, not sent and not
@@ -248,8 +248,9 @@ static void nr_php_frankenphp_confirm_after_rinit(bool send_bootstrap,
   // This decides the mode, which says whether the transaction is sent.
   nr_php_frankenphp_confirm_worker_thread();
 
-  // A web transaction whose name is frozen can't become a background job, so
-  // it is discarded rather than sent as the bootstrap.
+  // Discarded rather than sent as the bootstrap: everything after the first
+  // return of the call, everything under off, and a web transaction whose
+  // name is frozen, which can't become a background job.
   if (!send_bootstrap
       || NR_PHP_FRANKENPHP_MODE_OFF == nr_php_frankenphp_thread_mode()
       || (NULL != NRPRG(txn) && NRTXN(status.path_is_frozen)
@@ -399,16 +400,17 @@ static void nr_php_frankenphp_request_handler_fcall_begin(
   // request in the same call:
   // https://github.com/php/frankenphp/blob/v1.11.2/threadworker.go#L203-L223
   // https://github.com/php/frankenphp/blob/v1.11.2/frankenphp.c#L381-L407
-  // nr_php_txn_begin doesn't refuse then, whatever the mode, because no worker
-  // request is in progress yet. A transaction that code began has been open
-  // across the wait, and the agent has no hook between the teardown and the
-  // wait to stop it, so its duration would report the idle time. It is
-  // discarded, as nr_php_frankenphp_confirm_after_rinit discards one: not sent,
-  // and not left open for the worker request to run into, which on a thread
-  // whose mode isn't instrumented would send it with the request's data. This
-  // comes before the mode check for that reason. Under off nothing is open
-  // here: nr_php_txn_begin refuses, and the confirmation discards the RINIT
-  // transaction.
+  // On an instrumented or unsupported worker thread no worker request is in
+  // progress yet, so nr_php_txn_begin didn't refuse a transaction that code
+  // began. It has been open across the wait, and the agent has no hook
+  // between the teardown and the wait to stop it, so its duration would
+  // report the idle time. It is discarded: not sent, and not left open for the
+  // worker request to run into, which on a thread whose mode isn't
+  // instrumented would send it with the request's data. This comes before the
+  // mode check for that reason. On a thread that RINIT took for classic mode,
+  // the confirmation above has ended such a transaction already, and under
+  // off nothing is open here: nr_php_txn_begin refuses, and the
+  // confirmation discards the RINIT transaction.
   if (NULL != NRPRG(txn)) {
     nrl_verbosedebug(NRL_INSTRUMENT,
                      "frankenphp worker thread, discarding a transaction begun "
@@ -518,13 +520,10 @@ void nr_php_frankenphp_handle_request(INTERNAL_FUNCTION_PARAMETERS) {
   }
 
   // On a thread that RINIT took for classic mode, the request handler's begin
-  // handler may show that this is a worker thread, and send the open
-  // transaction as the bootstrap, unless its name is frozen while it is a web
-  // transaction. Note when it should stop: now, before FrankenPHP waits for a
-  // request. A transaction that isn't recording gets no stop time:
-  // newrelic_end_of_transaction() stopped it already, and it is going to be
-  // discarded unless it is a background job, or it is ignored and is going to
-  // be discarded.
+  // handler may show that this is a worker thread. If the open transaction is
+  // recording, note that it should stop now, before FrankenPHP's bootstrap
+  // teardown and its wait for a request. What the confirmation does with it
+  // is in nr_php_frankenphp_confirm_after_rinit.
   if (NR_PHP_FRANKENPHP_THREAD_CLASSIC == nr_php_frankenphp_thread_role()
       && nr_php_recording()) {
     nr_php_frankenphp_worker_request.canary_stop_time
@@ -556,12 +555,13 @@ void nr_php_frankenphp_handle_request(INTERNAL_FUNCTION_PARAMETERS) {
   }
 
   // From this call on, a transaction begun outside a worker request is begun
-  // after a request, also when no transaction was open to end here, as on a
-  // cold start. It is recorded on every thread: on one that RINIT took for
-  // classic mode, the return of this call may be what shows it is a worker
-  // thread, after its first request has run, or when the worker stopped before
-  // its first request and the call returned false without calling the request
-  // handler. In classic mode the call throws, and nothing reads it.
+  // after a request, also when no transaction was open to end here, as when
+  // RINIT began none because the app wasn't connected to the daemon yet. It is
+  // set on every thread: on one that RINIT took for classic mode, the return
+  // of this call may be what shows it is a worker thread, after its first
+  // request has run, or when the worker stopped before its first request and
+  // the call returned false without calling the request handler. In classic
+  // mode the call throws, and nothing reads it.
   nr_php_frankenphp_worker_request.requests_started = true;
 
   // Wrap frankenphp_handle_request's callback, which handles web request,

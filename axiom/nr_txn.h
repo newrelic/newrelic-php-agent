@@ -1215,7 +1215,9 @@ extern void nr_txn_finalize_parent_stacks(nrtxn_t* txn);
  *
  *           With nr_txn_set_timing(), which moves only the root's stop time,
  *           this lets a caller stop a transaction at a time before it ends,
- *           with no segment left open past that time.
+ *           with no segment that started before that time left open past it.
+ *           A segment that started later is left alone, and ends when the
+ *           stacks are finalised.
  *
  * Params  : 1. The transaction.
  *           2. The stop time, relative to the start of the transaction.

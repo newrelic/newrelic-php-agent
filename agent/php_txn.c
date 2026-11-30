@@ -1455,8 +1455,8 @@ static nr_status_t nr_php_txn_end_internal(int ignoretxn,
 #ifdef ZTS
           /*
            * Only a transaction that was sent consumes the pending FrankenPHP
-           * metrics. One that nr_txn_end ignored, or whose send failed,
-           * leaves them for the next one.
+           * metrics. Any transaction that isn't sent leaves them for the next
+           * one.
            */
           if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
             nr_php_frankenphp_txn_sent();
@@ -1480,12 +1480,15 @@ static nr_status_t nr_php_txn_end_internal(int ignoretxn,
      * autoload event can re-scan, and harmlessly elsewhere, where the next
      * request gets another chance.
      *
-     * A FrankenPHP worker thread keeps the scan. The worker script scans once,
-     * in the bootstrap, so a discarded transaction on a worker thread is no
-     * place to lose it. When nr_php_frankenphp_confirm_after_rinit discards
-     * the transaction that RINIT began, it clears the transaction's reference
-     * to the thread's entry first, which makes the call below return early, so
-     * the next transaction that the thread sends reports the scan.
+     * The worker script on a FrankenPHP worker thread scans once, in the
+     * bootstrap, so the two places where the FrankenPHP worker code discards a
+     * transaction on purpose keep the scan:
+     * nr_php_frankenphp_confirm_after_rinit and the bootstrap-teardown discard
+     * in the request handler's begin handler. Each clears the transaction's
+     * reference to the thread's entry first, which makes the call below return
+     * early, so the next transaction that the thread sends reports the scan.
+     * Any other ignored transaction on a worker thread, such as one the worker
+     * script ignored with newrelic_ignore_transaction(), still discards it.
      *
      * Note this gate reads the ignoretxn local, not txn->status.ignore,
      * and that is deliberate: an ignore-type url or transaction_name rule

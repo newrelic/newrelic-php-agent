@@ -1756,11 +1756,11 @@ static PHP_INI_MH(nr_framework_mh) {
  * administrator who turned it off. For the same reason "0", which is what the
  * parser hands over for 0, quoted or not, is off too.
  *
- * "on" used to be what "force" is now, so it isn't allowed to mean force: a
- * configuration written for it would instrument versions the agent doesn't
- * support without saying so. It is read as auto, which the agent logs once
- * per process. The handler can't tell an unquoted on from an unquoted yes or
- * true, which all arrive as "1", so the log names them all.
+ * "on" isn't allowed to mean force: a boolean-looking value would then opt
+ * into versions the agent doesn't support without saying so. It is read as
+ * auto, which the agent logs once per MINIT. The handler can't tell an
+ * unquoted on from an unquoted yes or true, which all arrive as "1", so the
+ * log names them all.
  *
  * Any other value is refused, with a warning in the agent log. PHP then gives
  * the setting its default, auto, so worker mode keeps recording.
