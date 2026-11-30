@@ -1150,8 +1150,7 @@ nr_status_t nr_php_txn_begin(const char* appnames,
    * The bootstrap is covered too, and has no inbound headers to take.
    */
   if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
-    nr_php_frankenphp_txn_starting(NRPRG(txn));
-    inherits_request_headers = nr_php_frankenphp_txn_inherits_request_headers();
+    inherits_request_headers = nr_php_frankenphp_txn_starting(NRPRG(txn));
   }
 #endif
 
@@ -1481,11 +1480,11 @@ static nr_status_t nr_php_txn_end_internal(int ignoretxn,
      * request gets another chance.
      *
      * The worker script on a FrankenPHP worker thread scans once, in the
-     * bootstrap, so the two places where the FrankenPHP worker code discards a
-     * transaction on purpose keep the scan:
-     * nr_php_frankenphp_confirm_after_rinit and the bootstrap-teardown discard
-     * in the request handler's begin handler. Each clears the transaction's
-     * reference to the thread's entry first, which makes the call below return
+     * bootstrap, so where the FrankenPHP worker code discards a transaction on
+     * purpose, in nr_php_frankenphp_confirm_after_rinit and in the request
+     * handler's begin handler, it keeps the scan: both discard through
+     * nr_php_frankenphp_discard_open_txn, which clears the transaction's
+     * reference to the thread's entry first. That makes the call below return
      * early, so the next transaction that the thread sends reports the scan.
      * Any other ignored transaction on a worker thread, such as one the worker
      * script ignored with newrelic_ignore_transaction(), still discards it.

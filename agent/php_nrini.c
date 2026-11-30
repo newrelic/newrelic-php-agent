@@ -1776,15 +1776,11 @@ static PHP_INI_MH(nr_frankenphp_worker_mode_mh) {
   (void)mh_arg3;
   NR_UNUSED_TSRMLS;
 
-  if (0 == NEW_VALUE_LEN) {
-    val = NR_PHP_FRANKENPHP_SETTING_OFF;
-  } else if (0 == nr_strcmp(NEW_VALUE, "0")) {
-    val = NR_PHP_FRANKENPHP_SETTING_OFF;
-  } else if (0 == nr_stricmp(NEW_VALUE, "off")
-             || 0 == nr_stricmp(NEW_VALUE, "false")
-             || 0 == nr_stricmp(NEW_VALUE, "no")
-             || 0 == nr_stricmp(NEW_VALUE, "none")
-             || 0 == nr_stricmp(NEW_VALUE, "null")) {
+  if (0 == NEW_VALUE_LEN || 0 == nr_strcmp(NEW_VALUE, "0")
+      || 0 == nr_stricmp(NEW_VALUE, "off")
+      || 0 == nr_stricmp(NEW_VALUE, "false") || 0 == nr_stricmp(NEW_VALUE, "no")
+      || 0 == nr_stricmp(NEW_VALUE, "none")
+      || 0 == nr_stricmp(NEW_VALUE, "null")) {
     val = NR_PHP_FRANKENPHP_SETTING_OFF;
   } else if (0 == nr_stricmp(NEW_VALUE, "auto")) {
     val = NR_PHP_FRANKENPHP_SETTING_AUTO;

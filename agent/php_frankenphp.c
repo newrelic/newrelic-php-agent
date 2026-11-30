@@ -114,6 +114,19 @@ static void nr_php_frankenphp_clear_response_headers(void) {
 }
 
 /*
+ * Resets what one call to frankenphp_handle_request sets: whether a worker
+ * request is in progress, the response headers taken when its request handler
+ * ended, and what the call noted about the transaction open when it was made.
+ * requests_started isn't reset: it lasts for the script run.
+ */
+static void nr_php_frankenphp_reset_call_state(void) {
+  nr_php_frankenphp_worker_request.in_progress = false;
+  nr_php_frankenphp_clear_response_headers();
+  nr_php_frankenphp_worker_request.canary_stop_time = 0;
+  nr_php_frankenphp_worker_request.canary_txn_start = 0;
+}
+
+/*
  * Whether the thread is a worker thread outside a worker request: in the
  * worker bootstrap, between two requests or after the last call. With
  * requests_started set as well, it is after a request. A transaction begun
@@ -184,9 +197,42 @@ static void nr_php_frankenphp_end_open_txn(bool requests_started) {
  * skips that shutdown and nothing else. This doesn't run in post-deactivate,
  * so the flag would mislead where it is passed; this name says why it is.
  */
-static nr_status_t nr_php_frankenphp_txn_end_without_request_data(
-    int ignoretxn) {
-  return nr_php_txn_end(ignoretxn, 1);
+static void nr_php_frankenphp_txn_end_without_request_data(void) {
+  nr_php_txn_end(0, 1);
+}
+
+/*
+ * Discards the open transaction, if there is one, logging why.
+ *
+ * Ending an ignored transaction also discards the Composer package scan that
+ * the thread's entry holds and that no transaction has sent. The bootstrap
+ * took that scan when it loaded the autoloader, and a worker thread doesn't
+ * scan again, so it belongs to the next transaction that the thread sends,
+ * which fetches the entry again when it begins. So the transaction lets go of
+ * the entry first. Only a discard may do that: a transaction that is sent
+ * pulls the scan from the entry.
+ */
+static void nr_php_frankenphp_discard_open_txn(const char* why) {
+  if (NULL == NRPRG(txn)) {
+    return;
+  }
+
+  nrl_verbosedebug(NRL_INSTRUMENT, "%s", why);
+  NRTXN(composer_info.entry) = NULL;
+  nr_php_txn_end(1, 0);
+}
+
+/*
+ * Whether nr_php_frankenphp_confirm_after_rinit sends the open transaction as
+ * the bootstrap rather than discarding it, by the rules in its comment.
+ * Expects NRPRG(txn) to be non-NULL.
+ */
+static bool nr_php_frankenphp_sendable_as_bootstrap(bool send_bootstrap,
+                                                    nrtime_t txn_start) {
+  return send_bootstrap
+         && NR_PHP_FRANKENPHP_MODE_OFF != nr_php_frankenphp_thread_mode()
+         && txn_start == NRTXN(abs_start_time)
+         && !(NRTXN(status.path_is_frozen) && !NRTXN(status.background));
 }
 
 /*
@@ -255,30 +301,8 @@ static void nr_php_frankenphp_confirm_after_rinit(bool send_bootstrap,
   // This decides the mode, which says whether the transaction is sent.
   nr_php_frankenphp_confirm_worker_thread();
 
-  // Discarded rather than sent as the bootstrap: everything after the first
-  // return of the call, everything under off, a transaction that the bootstrap
-  // teardown began, and a web transaction whose name is frozen, which can't
-  // become a background job.
-  if (!send_bootstrap
-      || NR_PHP_FRANKENPHP_MODE_OFF == nr_php_frankenphp_thread_mode()
-      || (NULL != NRPRG(txn) && txn_start != NRTXN(abs_start_time))
-      || (NULL != NRPRG(txn) && NRTXN(status.path_is_frozen)
-          && !NRTXN(status.background))) {
-    if (NULL != NRPRG(txn)) {
-      nrl_verbosedebug(NRL_INSTRUMENT,
-                       "frankenphp worker thread that was taken for classic "
-                       "mode, discarding its transaction");
-      // Ending an ignored transaction also discards the Composer package scan
-      // that the thread's entry holds and that no transaction has sent. The
-      // bootstrap took that scan when it loaded the autoloader, and a worker
-      // thread doesn't scan again, so it belongs to the next transaction that
-      // the thread sends, which fetches the entry again when it begins. So
-      // this transaction lets go of the entry first. Only a discard may do
-      // that: a transaction that is sent pulls the scan from the entry.
-      NRTXN(composer_info.entry) = NULL;
-      nr_php_txn_end(1, 0);
-    }
-  } else if (NULL != NRPRG(txn)) {
+  if (NULL != NRPRG(txn)
+      && nr_php_frankenphp_sendable_as_bootstrap(send_bootstrap, txn_start)) {
     // nr_txn_set_timing moves only the root's stop time, and nothing keeps
     // the other segments within it, so the open ones are stopped first.
     if (0 != stop_time && !NRTXN(status.complete)) {
@@ -290,7 +314,11 @@ static void nr_php_frankenphp_confirm_after_rinit(bool send_bootstrap,
                      "frankenphp worker thread that was taken for classic "
                      "mode, ending its transaction as the bootstrap");
     nr_php_frankenphp_name_open_txn(false);
-    nr_php_frankenphp_txn_end_without_request_data(0);
+    nr_php_frankenphp_txn_end_without_request_data();
+  } else {
+    nr_php_frankenphp_discard_open_txn(
+        "frankenphp worker thread that was taken for classic mode, discarding "
+        "its transaction");
   }
 
   nr_php_frankenphp_worker_request.requests_started = true;
@@ -419,15 +447,9 @@ static void nr_php_frankenphp_request_handler_fcall_begin(
   // the confirmation above has discarded such a transaction already, and
   // under off nothing is open here: nr_php_txn_begin refuses, and the
   // confirmation discards the RINIT transaction.
-  if (NULL != NRPRG(txn)) {
-    nrl_verbosedebug(NRL_INSTRUMENT,
-                     "frankenphp worker thread, discarding a transaction begun "
-                     "in the bootstrap teardown");
-    // As in nr_php_frankenphp_confirm_after_rinit: the thread's Composer
-    // package scan belongs to the next transaction that the thread sends.
-    NRTXN(composer_info.entry) = NULL;
-    nr_php_txn_end(1, 0);
-  }
+  nr_php_frankenphp_discard_open_txn(
+      "frankenphp worker thread, discarding a transaction begun in the "
+      "bootstrap teardown");
 
   // The worker request is in progress before its transaction begins, or
   // nr_php_frankenphp_txn_starting would take the transaction for one begun
@@ -485,10 +507,7 @@ void nr_php_frankenphp_handle_request(INTERNAL_FUNCTION_PARAMETERS) {
   // nr_php_frankenphp_rshutdown resets this state after a request handler
   // bails out. Reset it here too, so that this call never acts on what an
   // earlier one left behind.
-  nr_php_frankenphp_worker_request.in_progress = false;
-  nr_php_frankenphp_clear_response_headers();
-  nr_php_frankenphp_worker_request.canary_stop_time = 0;
-  nr_php_frankenphp_worker_request.canary_txn_start = 0;
+  nr_php_frankenphp_reset_call_state();
 
   // Under off, pass the call straight through. No transaction is open on a
   // worker thread then, nor may one begin, so there is nothing to end and no
@@ -672,10 +691,7 @@ void nr_php_frankenphp_rshutdown(void) {
   // A request handler that bailed out (exit() or a fatal error) ended the
   // worker script without reaching nr_php_frankenphp_handle_request_end, and
   // the agent's shutdown path ends its transaction.
-  nr_php_frankenphp_worker_request.in_progress = false;
-  nr_php_frankenphp_clear_response_headers();
-  nr_php_frankenphp_worker_request.canary_stop_time = 0;
-  nr_php_frankenphp_worker_request.canary_txn_start = 0;
+  nr_php_frankenphp_reset_call_state();
 
   // The next script run on this thread starts a new worker lifetime, or is
   // classic mode.
@@ -689,9 +705,13 @@ bool nr_php_frankenphp_requests_started(void) {
   return nr_php_frankenphp_worker_request.requests_started;
 }
 
-void nr_php_frankenphp_txn_starting(nrtxn_t* txn) {
-  if (NULL == txn || !nr_php_frankenphp_outside_worker_request()) {
-    return;
+bool nr_php_frankenphp_txn_starting(nrtxn_t* txn) {
+  if (!nr_php_frankenphp_outside_worker_request()) {
+    return true;
+  }
+
+  if (NULL == txn) {
+    return false;
   }
 
   // It has to be a background job before nr_php_txn_begin decides whether to
@@ -714,10 +734,8 @@ void nr_php_frankenphp_txn_starting(nrtxn_t* txn) {
   // headers are skipped in nr_php_txn_begin instead, because their settings
   // also govern outbound calls and spans.
   txn->options.synthetics_enabled = 0;
-}
 
-bool nr_php_frankenphp_txn_inherits_request_headers(void) {
-  return !nr_php_frankenphp_outside_worker_request();
+  return false;
 }
 
 bool nr_php_frankenphp_txn_begin_refused(void) {
