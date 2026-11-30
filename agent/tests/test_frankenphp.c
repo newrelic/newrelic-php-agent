@@ -913,8 +913,8 @@ static void pass_if_forced_warnings(const char* msg,
  * What is logged, at warning, once per process, when the setting on is read as
  * auto: the whole line after the log's timestamp, pid and tid.
  */
-#define ON_MEANS_AUTO_WARNING                                               \
-  "warning: " NR_PHP_FRANKENPHP_INI_WORKER_MODE                             \
+#define ON_MEANS_AUTO_WARNING                                             \
+  "warning: " NR_PHP_FRANKENPHP_INI_WORKER_MODE                           \
   "=on (or 1, true, yes) is read as auto; set it to force to instrument " \
   "FrankenPHP versions the agent doesn't support\n"
 
@@ -4704,6 +4704,80 @@ static void test_canary_bootstrap_uri_without_env(void) {
 }
 
 /*
+ * RINIT can take a worker thread for classic mode with either signal missing,
+ * or with both. The begin handler confirms the thread during call 1 whatever
+ * RINIT saw, and the warning says which signals that was. The other tests of
+ * a missed bootstrap have its URI without FRANKENPHP_WORKER; these have the
+ * variable with an HTTP request's URI, and neither signal. Captured: [0] the
+ * RINIT transaction, sent as the bootstrap, [1] request 1, [2] request 2.
+ */
+static void test_detected_late_whatever_rinit_saw(void) {
+  static const struct {
+    const char* label;
+    run_kind_t kind;
+    /* What the warning says RINIT saw. */
+    const char* signals;
+  } kinds[] = {
+      {"the variable without the URI", RUN_CLASSIC_WORKER_ENV_SET,
+       "FRANKENPHP_WORKER=1 without a worker script's URI"},
+      {"neither signal", RUN_CLASSIC, "neither signal"},
+  };
+  size_t i;
+
+  for (i = 0; i < CASE_COUNT(kinds); i++) {
+    const char* label = kinds[i].label;
+    char* warning = nr_formatf(
+        "warning: RINIT took a FrankenPHP worker thread for classic mode (%s, "
+        "request URI '/index.php'); the agent records it as a worker thread "
+        "from now on. The signals that FrankenPHP gives for a worker script "
+        "may have changed\n",
+        kinds[i].signals);
+    char msg[160];
+    size_t t;
+
+    engine_create("");
+    request_start_web_as(kinds[i].kind, FAKE_CALL);
+    snprintf(msg, sizeof(msg), "detected late, %s: classic mode at RINIT",
+             label);
+    tlib_pass_if_int_equal(msg, NR_PHP_FRANKENPHP_THREAD_CLASSIC,
+                           nr_php_frankenphp_thread_role());
+
+    tlib_php_request_eval(two_counted_calls);
+
+    snprintf(msg, sizeof(msg), "detected late, %s: a worker thread", label);
+    tlib_pass_if_int_equal(msg, NR_PHP_FRANKENPHP_THREAD_WORKER,
+                           nr_php_frankenphp_thread_role());
+    snprintf(msg, sizeof(msg),
+             "detected late, %s: the bootstrap and 2 requests", label);
+    tlib_pass_if_size_t_equal(msg, 3, captured_count);
+    snprintf(msg, sizeof(msg), "detected late, %s, the RINIT transaction",
+             label);
+    pass_if_canary_bootstrap(msg, &captured[0]);
+    snprintf(msg, sizeof(msg), "detected late, %s: detectedLate, once", label);
+    pass_if_carries_once(msg, &captured[0],
+                         NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+    for (t = 0; t < 3 && t < captured_count; t++) {
+      snprintf(msg, sizeof(msg), "detected late, %s, transaction %zu", label,
+               t);
+      pass_if_outcome(msg, &captured[t], NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED,
+                      "1.13.1");
+    }
+    for (t = 1; t < 3 && t < captured_count; t++) {
+      snprintf(msg, sizeof(msg),
+               "detected late, %s, request %zu: no detectedLate", label, t);
+      pass_if_lacks(msg, &captured[t], NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+    }
+    snprintf(msg, sizeof(msg), "detected late, %s: the warning names it, once",
+             label);
+    tlib_pass_if_size_t_equal(msg, 1, log_count(warning));
+
+    request_end();
+    engine_destroy();
+    nr_free(warning);
+  }
+}
+
+/*
  * newrelic_set_appname() in a bootstrap that RINIT missed discards the RINIT
  * transaction, by default, and begins a replacement, which records the rest
  * of the bootstrap. The replacement is sent as the bootstrap when request 1's
@@ -5000,6 +5074,7 @@ void test_main(void* p NRUNUSED) {
   test_canary_frozen_bootstrap_discarded();
   test_pending_flags_survive_failed_send();
   test_canary_bootstrap_uri_without_env();
+  test_detected_late_whatever_rinit_saw();
   test_canary_after_set_appname();
   test_canary_named_bootstrap();
   test_canary_without_rinit_txn();
