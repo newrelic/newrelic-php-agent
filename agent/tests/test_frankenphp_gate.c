@@ -26,6 +26,7 @@ tlib_parallel_info_t parallel_info
 #include "php_globals.h"
 #include "util_memory.h"
 #include "util_strings.h"
+#include "util_text.h"
 
 /*
  * PHP 8.5 always loads OPcache, so every engine these tests create maps
@@ -455,7 +456,27 @@ static void test_version_metric_name(void) {
 typedef struct {
   const char* value; /* NULL: no line in the INI at all */
   nr_php_frankenphp_setting_t expected;
+  size_t warnings; /* How many times the agent says it refused the value */
 } ini_row_t;
+
+/*
+ * How many times the text appears in the agent's log. tlib gives each engine a
+ * new log file, so this counts what the current engine logged.
+ */
+static size_t log_count(const char* text) {
+  char* log
+      = nr_read_file_contents(INI_STR("newrelic.logfile"), 64 * 1024 * 1024);
+  const char* cursor = log;
+  size_t count = 0;
+
+  while (NULL != (cursor = nr_strstr(cursor, text))) {
+    count += 1;
+    cursor += nr_strlen(text);
+  }
+
+  nr_free(log);
+  return count;
+}
 
 /*
  * Creates an engine for each value, so it has to run after the tests that
@@ -471,8 +492,10 @@ static void test_ini_worker_mode(void) {
   static const ini_row_t rows[] = {
       /* Not set anywhere: the default. */
       {NULL, NR_PHP_FRANKENPHP_SETTING_AUTO},
-      /* An invalid value is refused, so the default stays. */
-      {"maybe", NR_PHP_FRANKENPHP_SETTING_AUTO},
+      /* An invalid value is refused, so the default stays, and the agent logs
+         a warning, once, so that the administrator can see why. */
+      {"maybe", NR_PHP_FRANKENPHP_SETTING_AUTO, 1},
+      {"disabled", NR_PHP_FRANKENPHP_SETTING_AUTO, 1},
       /* An empty value, which is also what an unquoted off becomes. */
       {"", NR_PHP_FRANKENPHP_SETTING_OFF},
       /* on, yes, true and 1 are read as auto, and kept apart so that the agent
@@ -533,6 +556,24 @@ static void test_ini_worker_mode(void) {
 
     tlib_pass_if_int_equal(what, rows[i].expected,
                            NRINI(frankenphp_worker_mode));
+
+    /* A value the handler accepts, the quoted words included, logs nothing. */
+    snprintf(what, sizeof(what), "warnings for %s=%s",
+             NR_PHP_FRANKENPHP_INI_WORKER_MODE,
+             NULL == rows[i].value ? "(no line)" : rows[i].value);
+    tlib_pass_if_size_t_equal(
+        what, rows[i].warnings,
+        log_count("Invalid " NR_PHP_FRANKENPHP_INI_WORKER_MODE " value"));
+
+    if (0 < rows[i].warnings) {
+      char* warning = nr_formatf(
+          "Invalid " NR_PHP_FRANKENPHP_INI_WORKER_MODE
+          " value \"%s\"; using \"auto\" instead.",
+          rows[i].value);
+
+      tlib_pass_if_size_t_equal(what, 1, log_count(warning));
+      nr_free(warning);
+    }
 
     tlib_php_request_end();
     tlib_php_engine_destroy();

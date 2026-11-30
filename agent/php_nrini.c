@@ -1762,8 +1762,8 @@ static PHP_INI_MH(nr_framework_mh) {
  * per process. The handler can't tell an unquoted on from an unquoted yes or
  * true, which all arrive as "1", so the log names them all.
  *
- * Any other value is refused. PHP then gives the setting its default, auto,
- * so worker mode keeps recording.
+ * Any other value is refused, with a warning in the agent log. PHP then gives
+ * the setting its default, auto, so worker mode keeps recording.
  */
 static PHP_INI_MH(nr_frankenphp_worker_mode_mh) {
   nriniuint_t* p;
@@ -1772,7 +1772,6 @@ static PHP_INI_MH(nr_frankenphp_worker_mode_mh) {
 
   p = (nriniuint_t*)(base + (size_t)mh_arg1);
 
-  (void)entry;
   (void)mh_arg3;
   NR_UNUSED_TSRMLS;
 
@@ -1794,6 +1793,15 @@ static PHP_INI_MH(nr_frankenphp_worker_mode_mh) {
              || 0 == nr_stricmp(NEW_VALUE, "yes")) {
     val = NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON;
   } else {
+    /*
+     * The log file and level come before this setting in the INI table, so
+     * both are set when PHP first runs the handler at startup. The per-thread
+     * runs that follow would log the same value once for each thread.
+     */
+    if (!NR_INI_STARTUP_REFRESH(stage)) {
+      nrl_warning(NRL_INIT, "Invalid %s value \"%s\"; using \"auto\" instead.",
+                  ZEND_STRING_VALUE(entry->name), NEW_VALUE);
+    }
     p->where = 0;
     return FAILURE;
   }

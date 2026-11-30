@@ -687,16 +687,18 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;          alone. With "off", newrelic_set_appname() and
 ;          newrelic_start_transaction() return false on worker threads.
 ;
-;          "on", 1, "yes" and "true" mean "auto", and the agent logs a warning
-;          once per process when it reads one of them. They don't mean
-;          "force", so that a configuration can't opt into versions the agent
-;          doesn't support by accident. "off", 0, "false", "no", "none" and an
-;          empty value mean "off", with or without quotes.
+;          "on", 1, "yes" and "true" mean "auto". The agent logs a warning
+;          once per process, when the first worker thread decides its mode,
+;          so a server that runs only classic mode never logs it. They don't
+;          mean "force", so that a configuration can't opt into versions the
+;          agent doesn't support by accident. "off", 0, "false", "no", "none"
+;          and an empty value mean "off", with or without quotes.
 ;
 ;          PHP reads an unquoted on, yes or true as 1, and an unquoted off,
 ;          no, false, none or null as an empty value, and the agent accepts
-;          both forms. Any other value is ignored: the setting keeps its
-;          default, "auto", so worker mode is still recorded.
+;          both forms. A value the agent doesn't recognise is refused with a
+;          warning in the agent log, and the setting stays at its default,
+;          "auto", so worker mode is still recorded.
 ;
 ;newrelic.frankenphp.worker_mode = "auto"
 
