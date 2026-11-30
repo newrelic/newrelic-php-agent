@@ -31,6 +31,17 @@ tlib_parallel_info_t parallel_info
 #include <pthread.h>
 
 /*
+ * A thread that ts_resource() starts gets an execution timer from PHP, which
+ * zend_max_execution_timer_shutdown() deletes. That function isn't ZEND_API,
+ * so not every libphp exports it: the devenv one doesn't, and the CI builder
+ * images' do, which test_php_minit relies on. The reference is weak, so the
+ * test links either way and calls it where it is present.
+ */
+#ifdef ZEND_MAX_EXECUTION_TIMERS
+#pragma weak zend_max_execution_timer_shutdown
+#endif
+
+/*
  * PHP 8.5 always loads OPcache, so every engine these tests create maps
  * OPcache's shared memory. After several engines in one process, valgrind
  * loses track of the address space and crashes (seen with valgrind 3.25.1 on
@@ -354,6 +365,12 @@ static void* second_thread_main(void* arg) {
   nr_php_frankenphp_gate_rshutdown();
   thread_state_read(&second->after_rshutdown, "second thread, after RSHUTDOWN");
 
+#ifdef ZEND_MAX_EXECUTION_TIMERS
+  /* Delete this thread's execution timer, where libphp exports the call. */
+  if (NULL != zend_max_execution_timer_shutdown) {
+    zend_max_execution_timer_shutdown();
+  }
+#endif
   /*
    * The thread's TSRM resources give it a copy of the working directory,
    * which only the end of a request frees, and this thread runs none:
