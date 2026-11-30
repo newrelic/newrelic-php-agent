@@ -116,10 +116,7 @@ bool nr_php_frankenphp_parse_version(const char* version,
  * in one access. A type that needed libatomic would be a link error at best, so
  * turn it into a compile error.
  */
-#define NR_PHP_FRANKENPHP_LOG_ONCE_COUNT \
-  (NR_PHP_FRANKENPHP_LOG_DETECTED_LATE + 1)
-
-static bool nr_php_frankenphp_log_once_flags[NR_PHP_FRANKENPHP_LOG_ONCE_COUNT];
+static bool nr_php_frankenphp_log_once_flags[NR_PHP_FRANKENPHP_LOG_COUNT];
 
 _Static_assert(
     __atomic_always_lock_free(sizeof(nr_php_frankenphp_log_once_flags[0]), 0),
@@ -137,7 +134,7 @@ void nr_php_frankenphp_set_process_info(const char* sapi_name,
     NR_PHP_PROCESS_GLOBALS(frankenphp_version) = nr_strdup(version);
   }
 
-  for (i = 0; i < NR_PHP_FRANKENPHP_LOG_ONCE_COUNT; i++) {
+  for (i = 0; i < NR_PHP_FRANKENPHP_LOG_COUNT; i++) {
     __atomic_store_n(&nr_php_frankenphp_log_once_flags[i], false,
                      __ATOMIC_RELEASE);
   }
@@ -146,7 +143,12 @@ void nr_php_frankenphp_set_process_info(const char* sapi_name,
 bool nr_php_frankenphp_log_once(nr_php_frankenphp_log_once_t what) {
   bool* flag;
 
-  if ((int)what < 0 || (int)what >= NR_PHP_FRANKENPHP_LOG_ONCE_COUNT) {
+  /*
+   * Every line has a flag, so only a value that isn't a line, such as
+   * NR_PHP_FRANKENPHP_LOG_COUNT, fails this. It is refused rather than read
+   * past the flags.
+   */
+  if ((int)what < 0 || (int)what >= NR_PHP_FRANKENPHP_LOG_COUNT) {
     return false;
   }
   flag = &nr_php_frankenphp_log_once_flags[what];

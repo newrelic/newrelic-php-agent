@@ -173,18 +173,15 @@ extern bool nr_php_frankenphp_parse_version(const char* version,
 extern void nr_php_frankenphp_set_process_info(const char* sapi_name,
                                                const char* version);
 
-/*
- * The lines that nr_php_frankenphp_log_once() logs once each.
- * NR_PHP_FRANKENPHP_LOG_DETECTED_LATE must stay last: the flags are sized
- * from it, and nr_php_frankenphp_log_once() refuses a line past it, so a line
- * added after it would never be logged.
- */
+/* The lines that nr_php_frankenphp_log_once() logs once each. */
 typedef enum {
   NR_PHP_FRANKENPHP_LOG_OFF,
   NR_PHP_FRANKENPHP_LOG_WORKER_ENV_SET,
   NR_PHP_FRANKENPHP_LOG_NO_WORKER_ENV,
   NR_PHP_FRANKENPHP_LOG_ON_MEANS_AUTO,
-  NR_PHP_FRANKENPHP_LOG_DETECTED_LATE
+  NR_PHP_FRANKENPHP_LOG_DETECTED_LATE,
+  /* How many lines there are, not a line. The flags are sized from it. */
+  NR_PHP_FRANKENPHP_LOG_COUNT
 } nr_php_frankenphp_log_once_t;
 
 /*

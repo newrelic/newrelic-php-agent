@@ -206,6 +206,9 @@ static void test_log_once(void) {
   tlib_pass_if_bool_equal(
       "detected late: second call", false,
       nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE));
+  tlib_pass_if_bool_equal(
+      "the count isn't a line", false,
+      nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_COUNT));
 
   /* A server reload runs MINIT again, which clears every flag. */
   nr_php_frankenphp_set_process_info("frankenphp", "v1.13.1");
