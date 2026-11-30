@@ -896,7 +896,7 @@ void nr_wordpress_enable(TSRMLS_D) {
 void nr_wordpress_minit(void) {
   wordpress_hook_regex = nr_regex_create(
       "(^([a-z_-]+[_-])([0-9a-f_.]+[0-9][0-9a-f.]+)(_{0,1}.*)$|(.*))",
-      NR_REGEX_CASELESS, 0);
+      NR_REGEX_CASELESS);
 }
 
 void nr_wordpress_mshutdown(void) {

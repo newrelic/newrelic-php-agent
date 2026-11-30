@@ -265,7 +265,7 @@ static void nr_rum_regex_search(const char* regex,
     *match_end = 0;
   }
 
-  re = nr_regex_create(regex, regex_options, 0);
+  re = nr_regex_create(regex, regex_options);
   if (NULL == re) {
     nrl_debug(NRL_AUTORUM,
               "autorum: unable to compile browser monitoring regex %.100s ",

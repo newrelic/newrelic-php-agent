@@ -876,7 +876,7 @@ static const char* nr_distributed_trace_convert_w3c_headers_traceparent(
       "(?P<parent_id>[0-9a-f]{16})-"
       "(?P<trace_flags>[0-9a-f]{2})"
       "(?P<additional>-.*)?$",
-      0, 0);
+      0);
 
   ss = nr_regex_match_capture(regex, traceparent, strlen(traceparent));
 
@@ -1072,7 +1072,7 @@ static const char* nr_distributed_trace_convert_w3c_headers_tracestate(
       "(?P<timestamp>[0-9]+)",
       header_key);
 
-  regex = nr_regex_create(regex_str, 0, 0);
+  regex = nr_regex_create(regex_str, 0);
 
   ss = nr_regex_match_capture(regex, header_value, strlen(header_value));
 

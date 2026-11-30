@@ -31,7 +31,7 @@ static inline void nr_regex_handle_option(uint32_t* pcre_option_set,
   }
 }
 
-nr_regex_t* nr_regex_create(const char* pattern, int options, int jit_compile) {
+nr_regex_t* nr_regex_create(const char* pattern, int options) {
   int err_code = 0;
   PCRE2_SIZE erroffset = 0;
   uint32_t pcre_options = 0;
@@ -70,22 +70,6 @@ nr_regex_t* nr_regex_create(const char* pattern, int options, int jit_compile) {
 
     nr_regex_destroy(&regex);
     return NULL;
-  }
-
-  /*
-   * JIT compile the pattern, if asked.
-   * JIT is not available on every platform, and pcre2_match falls back to the
-   * interpreter if the pattern is not JIT compiled, so a failure here is not
-   * fatal.
-   */
-  if (jit_compile) {
-    err_code = pcre2_jit_compile(regex->code, PCRE2_JIT_COMPLETE);
-    if (0 != err_code) {
-      nrl_verbosedebug(NRL_MISC,
-                       "%s: regex jit compilation error %d; using "
-                       "interpreter",
-                       __func__, err_code);
-    }
   }
 
   regex->capture_count = nr_regex_capture_count(regex);
