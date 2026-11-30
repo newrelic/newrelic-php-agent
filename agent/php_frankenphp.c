@@ -27,12 +27,14 @@
  */
 typedef struct _nr_php_frankenphp_worker_request_t {
   /*
-   * Set by the request handler's begin handler, even when it can't or may not
-   * begin a transaction. When it can't, the request handler may still begin
-   * one with newrelic_start_transaction(), and that one has to end as the
-   * request's transaction too, not as the bootstrap transaction. When the
-   * thread's mode doesn't allow one, nr_php_txn_begin refuses while this is
-   * set. Reset by nr_php_frankenphp_handle_request_end, on entry to
+   * Set by the request handler's begin handler on a worker thread before it
+   * checks the thread's mode, so it is true with no transaction open when the
+   * mode is off or unsupported. It says that a worker request is being
+   * handled, not that a transaction records it. When the begin handler can't
+   * begin a transaction, the request handler may still begin one with
+   * newrelic_start_transaction(), and that one has to end as the request's
+   * transaction too, not as the bootstrap transaction. When the thread's mode
+   * doesn't allow one, nr_php_txn_begin refuses while this is set. Reset by nr_php_frankenphp_handle_request_end, on entry to
    * frankenphp_handle_request and at RSHUTDOWN, so a value that a bailout
    * leaves behind ends with its worker lifetime.
    */

@@ -256,7 +256,12 @@ typedef enum {
 typedef enum {
   /* Worker mode is recorded. */
   NR_PHP_FRANKENPHP_MODE_INSTRUMENTED,
-  /* The version is one the agent doesn't support, so nothing is recorded. */
+  /*
+   * The version is one the agent doesn't support, so no worker request
+   * transaction is recorded. The worker script's bootstrap is, and so is any
+   * transaction that the script begins itself outside a worker request. They
+   * carry the Worker/Unsupported and Worker/Unsupported/<version> metrics.
+   */
   NR_PHP_FRANKENPHP_MODE_UNSUPPORTED,
   /* The setting turned worker mode instrumentation off. */
   NR_PHP_FRANKENPHP_MODE_OFF

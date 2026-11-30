@@ -1463,14 +1463,18 @@ static nr_status_t nr_php_txn_end_internal(int ignoretxn,
      * This transaction is being ignored -- the pull/send/mark-sent path
      * above was skipped entirely, so entry->last_sent_epoch never
      * advanced. Advance it directly so the next transaction on this
-     * thread doesn't inherit and re-report this discarded scan. Known
-     * limitation: if this transaction's own Composer scan is what's being
-     * discarded, that scan is lost -- permanently in a persistent-worker
-     * context (no future autoload event can re-scan), harmlessly
-     * elsewhere (a traditional per-request context gets another chance
-     * next request). Accepted tradeoff -- matches how baseline already
-     * treats a discarded transaction's data uniformly, with no
-     * special-casing for Composer.
+     * thread doesn't inherit and re-report this discarded scan. If this
+     * transaction's own Composer scan is what's being discarded, that scan is
+     * lost: permanently in a persistent-worker context, where no future
+     * autoload event can re-scan, and harmlessly elsewhere, where the next
+     * request gets another chance.
+     *
+     * A FrankenPHP worker thread keeps the scan. The worker script scans once,
+     * in the bootstrap, so a discarded transaction on a worker thread is no
+     * place to lose it. When nr_php_frankenphp_confirm_after_rinit discards
+     * the transaction that RINIT began, it clears the transaction's reference
+     * to the thread's entry first, which makes the call below return early, so
+     * the next transaction that the thread sends reports the scan.
      *
      * Note this gate reads the ignoretxn local, not txn->status.ignore,
      * and that is deliberate: an ignore-type url or transaction_name rule

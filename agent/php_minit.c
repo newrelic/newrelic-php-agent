@@ -453,8 +453,14 @@ static void nr_php_populate_cli_process_globals(void) {
 static void nr_php_populate_frankenphp_process_globals(void) {
   /*
    * FrankenPHP registers its module before the agent's MINIT runs. This runs
-   * at every MINIT, because a server reload runs MINIT again, possibly after
-   * the binary was upgraded.
+   * at every MINIT, because MSHUTDOWN clears the process globals that this
+   * fills (nr_php_global_destroy), so a MINIT that follows an MSHUTDOWN starts
+   * from empty ones. FrankenPHP runs MSHUTDOWN only once Shutdown() has drained
+   * every PHP thread, and MINIT runs again only on a later Init(), so no thread
+   * reads the process globals while they are cleared and filled:
+   * https://github.com/php/frankenphp/blob/v1.11.2/frankenphp.go#L356-L383
+   * https://github.com/php/frankenphp/blob/v1.11.2/phpmainthread.go#L81-L106
+   * https://github.com/php/frankenphp/blob/v1.11.2/phpmainthread.go#L147-L156
    */
   const zend_module_entry* fp
       = (const zend_module_entry*)zend_hash_str_find_ptr(&module_registry,
