@@ -374,10 +374,10 @@ extern nr_php_frankenphp_outcome_t nr_php_frankenphp_thread_outcome(void);
  *           that RINIT took it for classic mode wrongly, and decide its mode
  *           and its outcome as RINIT does for a worker bootstrap.
  *
- *           It also makes the detected-late metric pending, for the next
- *           transaction the thread sends, and logs a warning, once per
- *           process, with what RINIT saw: the run's classification and the
- *           request URI.
+ *           Unless the mode is off, it also makes the detected-late metric
+ *           pending, for the next transaction the thread sends. Whatever the
+ *           mode, it logs a warning, once per process, with what RINIT saw:
+ *           the run's classification and the request URI.
  */
 extern void nr_php_frankenphp_confirm_worker_thread(void);
 

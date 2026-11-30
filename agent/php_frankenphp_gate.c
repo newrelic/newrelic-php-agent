@@ -570,15 +570,19 @@ static const char* nr_php_frankenphp_run_signals(nr_php_frankenphp_run_t run) {
 
 void nr_php_frankenphp_confirm_worker_thread(void) {
   nr_php_frankenphp_thread.role = NR_PHP_FRANKENPHP_THREAD_WORKER;
+  nr_php_frankenphp_decide_mode();
 
   /*
    * RINIT took a worker thread for classic mode, so a signal that the agent
    * reads from FrankenPHP has drifted. The metric goes on the next
-   * transaction the thread sends, and the warning names what RINIT saw: the
-   * URI it kept, because FrankenPHP updates SG(request_info) for each worker
-   * request.
+   * transaction the thread sends, unless the mode is off, under which the
+   * thread sends none. The warning is logged whatever the mode, and names
+   * what RINIT saw: the URI it kept, because FrankenPHP updates
+   * SG(request_info) for each worker request.
    */
-  nr_php_frankenphp_thread.pending |= NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE;
+  if (NR_PHP_FRANKENPHP_MODE_OFF != nr_php_frankenphp_thread.mode) {
+    nr_php_frankenphp_thread.pending |= NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE;
+  }
   if (nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE)) {
     nrl_warning(
         NRL_INIT,
@@ -589,8 +593,6 @@ void nr_php_frankenphp_confirm_worker_thread(void) {
         NRP_CONFIG(nr_php_frankenphp_run_signals(nr_php_frankenphp_thread.run)),
         NRP_URL(nr_php_frankenphp_thread.rinit_uri));
   }
-
-  nr_php_frankenphp_decide_mode();
 }
 
 void nr_php_frankenphp_gate_rshutdown(void) {

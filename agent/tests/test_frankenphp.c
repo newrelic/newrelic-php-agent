@@ -4246,7 +4246,9 @@ static void test_canary_unsupported(void) {
 /*
  * A thread that RINIT took for classic mode, under off. The begin handler
  * confirms it as a worker thread during call 1, decides the mode and discards
- * the RINIT transaction, so from then on the thread records nothing.
+ * the RINIT transaction, so from then on the thread records nothing. Nothing
+ * will carry the detected-late metric, so it isn't made pending; the warning
+ * is still logged.
  *
  * A request handler that the begin handler never sees, here a __call
  * trampoline, is confirmed only when call 1 returns, and the RINIT
@@ -4267,6 +4269,8 @@ static void test_canary_with_setting_off(void) {
   tlib_pass_if_true("canary, off: no transaction in call 1",
                     fake.after_call[0].txn_is_null, "NRPRG(txn) was not NULL");
   tlib_pass_if_null("canary, off: no transaction after call 1", NRPRG(txn));
+  tlib_pass_if_false("canary, off: detectedLate isn't pending",
+                     detected_late_pending(), "detectedLate is pending");
 
   tlib_php_request_eval(
       "$started = newrelic_start_transaction(ini_get('newrelic.appname'));");
@@ -4298,6 +4302,8 @@ static void test_canary_with_setting_off(void) {
                        fake.after_call[0].txn_is_null, "NRPRG(txn) was NULL");
     tlib_pass_if_null("canary, off, trampoline: no transaction after call 1",
                       NRPRG(txn));
+    tlib_pass_if_false("canary, off, trampoline: detectedLate isn't pending",
+                       detected_late_pending(), "detectedLate is pending");
     tlib_php_request_eval(
         "$started = newrelic_start_transaction(ini_get('newrelic.appname'));");
     pass_if_php_bool("canary, off, trampoline: start_transaction returns false",
