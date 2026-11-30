@@ -11,6 +11,7 @@
 #define PHP_FRANKENPHP_GATE_H
 
 #include "php_includes.h"
+#include "nr_axiom.h"
 #include "nr_txn.h"
 
 #ifdef ZTS
@@ -90,6 +91,25 @@
 #define NR_PHP_FRANKENPHP_BOOTSTRAP_TXN_NAME "frankenphp/worker/bootstrap"
 
 /*
+ * The technical floor: the oldest FrankenPHP version that the agent can
+ * instrument worker mode on at all, under the setting force too. The gate's
+ * floor and the warning for a version below it are both built from these
+ * numbers, so the two can't disagree.
+ */
+#define NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_MAJOR 1
+#define NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_MINOR 2
+#define NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_PATCH 4
+
+/* The string literal vX.Y.Z for three integer constants. */
+#define NR_PHP_FRANKENPHP_VERSION_LITERAL(X, Y, Z) \
+  "v" NR_STR2(X) "." NR_STR2(Y) "." NR_STR2(Z)
+
+#define NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_TEXT                               \
+  NR_PHP_FRANKENPHP_VERSION_LITERAL(NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_MAJOR, \
+                                    NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_MINOR, \
+                                    NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_PATCH)
+
+/*
  * The parts of the warning logged, once per worker lifetime, when the gate
  * records no worker request transactions. Which parts a warning has depends
  * on why the version is unsupported:
@@ -114,8 +134,9 @@
   " can't be read as X.Y.Z and" NR_PHP_FRANKENPHP_LOG_UNSUPPORTED
 #define NR_PHP_FRANKENPHP_LOG_NO_VERSION \
   "FrankenPHP, with no version reported," NR_PHP_FRANKENPHP_LOG_UNSUPPORTED
-#define NR_PHP_FRANKENPHP_LOG_BELOW_FLOOR \
-  " is below v1.2.4, which worker mode can't instrument at all"
+#define NR_PHP_FRANKENPHP_LOG_BELOW_FLOOR             \
+  " is below " NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_TEXT \
+  ", which worker mode can't instrument at all"
 #define NR_PHP_FRANKENPHP_LOG_WITH_SETTING \
   " with " NR_PHP_FRANKENPHP_INI_WORKER_MODE "="
 #define NR_PHP_FRANKENPHP_LOG_NO_TRANSACTIONS \

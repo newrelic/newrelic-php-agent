@@ -22,6 +22,13 @@
 #ifdef ZTS
 
 /*
+ * What the agent's log says when it makes a transaction begun on a worker
+ * thread outside a worker request a background job, or names it.
+ */
+#define NR_PHP_FRANKENPHP_OUTSIDE_WORKER_REQUEST \
+  "FrankenPHP worker, outside a worker request"
+
+/*
  * The worker request in progress on this thread. Each FrankenPHP worker thread
  * runs its own worker script, so this is per thread.
  */
@@ -34,7 +41,8 @@ typedef struct _nr_php_frankenphp_worker_request_t {
    * begin a transaction, the request handler may still begin one with
    * newrelic_start_transaction(), and that one has to end as the request's
    * transaction too, not as the bootstrap transaction. When the thread's mode
-   * doesn't allow one, nr_php_txn_begin refuses while this is set. Reset by nr_php_frankenphp_handle_request_end, on entry to
+   * doesn't allow one, nr_php_txn_begin refuses while this is set. Reset by
+   * nr_php_frankenphp_handle_request_end, on entry to
    * frankenphp_handle_request and at RSHUTDOWN, so a value that a bailout
    * leaves behind ends with its worker lifetime.
    */
@@ -149,11 +157,11 @@ static void nr_php_frankenphp_name_open_txn(bool requests_started) {
 
   if (!NRTXN(status.background)) {
     nr_txn_set_as_background_job(NRPRG(txn),
-                                 "FrankenPHP worker, outside a worker request");
+                                 NR_PHP_FRANKENPHP_OUTSIDE_WORKER_REQUEST);
   }
 
   if (NRTXN(status.path_type) < NR_PATH_TYPE_ACTION) {
-    nr_txn_set_path("FrankenPHP worker, outside a worker request", NRPRG(txn),
+    nr_txn_set_path(NR_PHP_FRANKENPHP_OUTSIDE_WORKER_REQUEST, NRPRG(txn),
                     requests_started
                         ? NR_PHP_FRANKENPHP_OUTSIDE_HANDLE_REQUEST_TXN_NAME
                         : NR_PHP_FRANKENPHP_BOOTSTRAP_TXN_NAME,
@@ -663,8 +671,7 @@ void nr_php_frankenphp_txn_starting(nrtxn_t* txn) {
 
   // It has to be a background job before nr_php_txn_begin decides whether to
   // install the auto-RUM output handler, which doesn't check again later.
-  nr_txn_set_as_background_job(txn,
-                               "FrankenPHP worker, outside a worker request");
+  nr_txn_set_as_background_job(txn, NR_PHP_FRANKENPHP_OUTSIDE_WORKER_REQUEST);
 
   // The transaction keeps the rest of the data that the superglobals hold.
   // After a request they still hold that request's, as FrankenPHP documents

@@ -70,10 +70,13 @@ static bool nr_php_frankenphp_parse_number(const char** cursor, int* number) {
   return true;
 }
 
+/* The numbers in X.Y.Z. */
+#define NR_PHP_FRANKENPHP_VERSION_PARTS 3
+
 bool nr_php_frankenphp_parse_version(const char* version,
                                      nr_php_frankenphp_version_t* out) {
   const char* cursor = version;
-  int numbers[3];
+  int numbers[NR_PHP_FRANKENPHP_VERSION_PARTS];
   int i;
 
   if (NULL == version || NULL == out) {
@@ -84,12 +87,12 @@ bool nr_php_frankenphp_parse_version(const char* version,
     cursor += 1;
   }
 
-  for (i = 0; i < 3; i++) {
+  for (i = 0; i < NR_PHP_FRANKENPHP_VERSION_PARTS; i++) {
     if (!nr_php_frankenphp_parse_number(&cursor, &numbers[i])) {
       return false;
     }
 
-    if (i < 2) {
+    if (i < NR_PHP_FRANKENPHP_VERSION_PARTS - 1) {
       if ('.' != *cursor) {
         return false;
       }
@@ -105,6 +108,39 @@ bool nr_php_frankenphp_parse_version(const char* version,
   out->minor = numbers[1];
   out->patch = numbers[2];
   return true;
+}
+
+/* What a version as read from FrankenPHP is. */
+typedef enum {
+  /* NULL or empty: FrankenPHP reported no version. */
+  NR_PHP_FRANKENPHP_VERSION_MISSING,
+  /* Not X.Y.Z, such as dev or a git SHA. */
+  NR_PHP_FRANKENPHP_VERSION_UNREADABLE,
+  /* X.Y.Z, which nr_php_frankenphp_parse_version() parsed. */
+  NR_PHP_FRANKENPHP_VERSION_PARSED
+} nr_php_frankenphp_version_kind_t;
+
+/*
+ * Tells what a version as read from FrankenPHP is, and stores it in parsed
+ * when it parses, or zeroes parsed when it doesn't. Every reader of the
+ * version asks this, so that they agree on which versions are unknown.
+ */
+static nr_php_frankenphp_version_kind_t nr_php_frankenphp_read_version(
+    const char* version,
+    nr_php_frankenphp_version_t* parsed) {
+  parsed->major = 0;
+  parsed->minor = 0;
+  parsed->patch = 0;
+
+  if (nr_strempty(version)) {
+    return NR_PHP_FRANKENPHP_VERSION_MISSING;
+  }
+
+  if (!nr_php_frankenphp_parse_version(version, parsed)) {
+    return NR_PHP_FRANKENPHP_VERSION_UNREADABLE;
+  }
+
+  return NR_PHP_FRANKENPHP_VERSION_PARSED;
 }
 
 /*
@@ -212,7 +248,9 @@ nr_php_frankenphp_run_t nr_php_frankenphp_classify_run(
 static const nr_php_frankenphp_version_t nr_php_frankenphp_support_floor
     = {1, 11, 2};
 static const nr_php_frankenphp_version_t nr_php_frankenphp_technical_floor
-    = {1, 2, 4};
+    = {NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_MAJOR,
+       NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_MINOR,
+       NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_PATCH};
 
 static bool nr_php_frankenphp_version_at_least(
     const nr_php_frankenphp_version_t* version,
@@ -232,7 +270,7 @@ nr_php_frankenphp_mode_t nr_php_frankenphp_mode_for(
     nr_php_frankenphp_setting_t setting,
     const char* version,
     bool* forced) {
-  nr_php_frankenphp_version_t parsed = {0, 0, 0};
+  nr_php_frankenphp_version_t parsed;
   bool known;
 
   if (NULL != forced) {
@@ -243,7 +281,8 @@ nr_php_frankenphp_mode_t nr_php_frankenphp_mode_for(
     return NR_PHP_FRANKENPHP_MODE_OFF;
   }
 
-  known = nr_php_frankenphp_parse_version(version, &parsed);
+  known = NR_PHP_FRANKENPHP_VERSION_PARSED
+          == nr_php_frankenphp_read_version(version, &parsed);
 
   if (known
       && nr_php_frankenphp_version_at_least(&parsed,
@@ -273,6 +312,12 @@ nr_php_frankenphp_mode_t nr_php_frankenphp_mode_for(
 }
 
 /*
+ * How many bytes of the request URI seen at RINIT the gate keeps, with the
+ * terminating NUL. The URI is only logged, so a cut one still says enough.
+ */
+#define NR_PHP_FRANKENPHP_RINIT_URI_SIZE 256
+
+/*
  * What the agent learned about the current thread at RINIT, kept until
  * RSHUTDOWN. Each FrankenPHP thread runs its own script, so this is per
  * thread. It allocates nothing.
@@ -290,7 +335,7 @@ typedef struct {
    * It is kept whatever its shape, because SG(request_info) can't be read
    * later instead: FrankenPHP updates it for each worker request.
    */
-  char rinit_uri[256];
+  char rinit_uri[NR_PHP_FRANKENPHP_RINIT_URI_SIZE];
   /*
    * The outcome metrics that every transaction the thread sends carries,
    * decided with the mode. The version metric, which every FrankenPHP
@@ -346,17 +391,19 @@ static const char* nr_php_frankenphp_setting_name(
 static void nr_php_frankenphp_log_unsupported(
     nr_php_frankenphp_setting_t setting,
     const char* version) {
-  nr_php_frankenphp_version_t parsed = {0, 0, 0};
+  nr_php_frankenphp_version_t parsed;
+  nr_php_frankenphp_version_kind_t kind
+      = nr_php_frankenphp_read_version(version, &parsed);
   const char* setting_name = nr_php_frankenphp_setting_name(setting);
 
-  if (NULL == version || '\0' == *version) {
+  if (NR_PHP_FRANKENPHP_VERSION_MISSING == kind) {
     nrl_warning(NRL_INIT,
                 NR_PHP_FRANKENPHP_LOG_NO_VERSION
                 NR_PHP_FRANKENPHP_LOG_WITH_SETTING NRP_FMT_UQ
                 NR_PHP_FRANKENPHP_LOG_NO_TRANSACTIONS
                 NR_PHP_FRANKENPHP_LOG_FORCE_HINT,
                 NRP_CONFIG(setting_name));
-  } else if (!nr_php_frankenphp_parse_version(version, &parsed)) {
+  } else if (NR_PHP_FRANKENPHP_VERSION_UNREADABLE == kind) {
     nrl_warning(NRL_INIT,
                 "FrankenPHP " NRP_FMT NR_PHP_FRANKENPHP_LOG_UNREADABLE
                 NR_PHP_FRANKENPHP_LOG_WITH_SETTING NRP_FMT_UQ
@@ -626,7 +673,7 @@ static bool nr_php_frankenphp_metric_byte_allowed(unsigned char c) {
 
 char* nr_php_frankenphp_version_metric_name(const char* prefix,
                                             const char* version) {
-  nr_php_frankenphp_version_t parsed = {0, 0, 0};
+  nr_php_frankenphp_version_t parsed;
   char segment[NR_PHP_FRANKENPHP_VERSION_METRIC_MAX + 1];
   size_t i;
 
@@ -634,13 +681,16 @@ char* nr_php_frankenphp_version_metric_name(const char* prefix,
     return NULL;
   }
 
-  if (nr_php_frankenphp_parse_version(version, &parsed)) {
-    return nr_formatf("%s%d.%d.%d", prefix, parsed.major, parsed.minor,
-                      parsed.patch);
-  }
+  switch (nr_php_frankenphp_read_version(version, &parsed)) {
+    case NR_PHP_FRANKENPHP_VERSION_PARSED:
+      return nr_formatf("%s%d.%d.%d", prefix, parsed.major, parsed.minor,
+                        parsed.patch);
 
-  if (nr_strempty(version)) {
-    return nr_formatf("%sunknown", prefix);
+    case NR_PHP_FRANKENPHP_VERSION_MISSING:
+      return nr_formatf("%sunknown", prefix);
+
+    case NR_PHP_FRANKENPHP_VERSION_UNREADABLE:
+      break;
   }
 
   for (i = 0; i < NR_PHP_FRANKENPHP_VERSION_METRIC_MAX && '\0' != version[i];

@@ -75,6 +75,8 @@ static void test_names(void) {
   tlib_pass_if_str_equal("the bootstrap transaction",
                          "frankenphp/worker/bootstrap",
                          NR_PHP_FRANKENPHP_BOOTSTRAP_TXN_NAME);
+  tlib_pass_if_str_equal("the technical floor, as the warning gives it",
+                         "v1.2.4", NR_PHP_FRANKENPHP_TECHNICAL_FLOOR_TEXT);
 }
 
 typedef struct {
