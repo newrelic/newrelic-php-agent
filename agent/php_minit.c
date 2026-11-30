@@ -456,11 +456,18 @@ static void nr_php_populate_frankenphp_process_globals(void) {
    * at every MINIT, because MSHUTDOWN clears the process globals that this
    * fills (nr_php_global_destroy), so a MINIT that follows an MSHUTDOWN starts
    * from empty ones. FrankenPHP runs MSHUTDOWN only once Shutdown() has drained
-   * every PHP thread, and MINIT runs again only on a later Init(), so no thread
-   * reads the process globals while they are cleared and filled:
+   * every PHP thread, and MINIT runs again on a later Init():
    * https://github.com/php/frankenphp/blob/v1.11.2/frankenphp.go#L356-L383
    * https://github.com/php/frankenphp/blob/v1.11.2/phpmainthread.go#L81-L106
    * https://github.com/php/frankenphp/blob/v1.11.2/phpmainthread.go#L147-L156
+   * From v1.12.5 rebootAllThreads(), which opcache_reset() and a worker
+   * restart (from the admin API or the file watcher) call, shuts the main
+   * thread down and starts a new one, so MSHUTDOWN and MINIT run then too. It
+   * first waits until every PHP thread has stopped:
+   * https://github.com/php/frankenphp/blob/v1.13.6/phpmainthread.go#L162-L214
+   * https://github.com/php/frankenphp/blob/v1.13.6/frankenphp.c#L2177-L2182
+   * Either way no thread reads the process globals while they are cleared and
+   * filled.
    */
   const zend_module_entry* fp
       = (const zend_module_entry*)zend_hash_str_find_ptr(&module_registry,

@@ -181,12 +181,16 @@ extern bool nr_php_frankenphp_parse_version(const char* version,
  * Purpose : Record what the agent learned about the process at MINIT, and
  *           clear the log-once flags.
  *
- *           MINIT runs again when the server reloads its configuration, so
- *           this is called again then, and what it records replaces what an
- *           earlier call recorded.
+ *           MINIT runs again when the server reloads its configuration, and,
+ *           from FrankenPHP v1.12.5, when rebootAllThreads() restarts PHP for
+ *           opcache_reset() or a worker restart, so this is called again then,
+ *           and what it records replaces what an earlier call recorded.
  *
- *           It runs only at MINIT, when no thread serves a request, so
- *           nothing reads the process globals while it writes them, and it
+ *           It runs only at MINIT, when no thread serves a request: both paths
+ *           stop every PHP thread before MINIT runs again, as
+ *           nr_php_populate_frankenphp_process_globals in php_minit.c says:
+ *           https://github.com/php/frankenphp/blob/v1.13.6/phpmainthread.go#L162-L214
+ *           So nothing reads the process globals while it writes them, and it
  *           writes them without synchronisation.
  *
  *           Sets is_frankenphp in the process globals to 1 when the SAPI is
@@ -427,7 +431,7 @@ extern void nr_php_frankenphp_gate_rshutdown(void);
  */
 typedef enum {
   /* RINIT took a worker thread for classic mode: Worker/detectedLate. */
-  NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE = 2
+  NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE = 1u << 0
 } nr_php_frankenphp_pending_t;
 
 /*

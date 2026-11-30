@@ -1799,8 +1799,10 @@ static PHP_INI_MH(nr_frankenphp_worker_mode_mh) {
      * runs that follow would log the same value once for each thread.
      */
     if (!NR_INI_STARTUP_REFRESH(stage)) {
-      nrl_warning(NRL_INIT, "Invalid %s value \"%s\"; using \"auto\" instead.",
-                  ZEND_STRING_VALUE(entry->name), NEW_VALUE);
+      nrl_warning(NRL_INIT,
+                  "Invalid " NR_PHP_FRANKENPHP_INI_WORKER_MODE
+                  " value " NRP_FMT "; using \"auto\" instead.",
+                  NRP_CONFIG(NEW_VALUE));
     }
     p->where = 0;
     return FAILURE;

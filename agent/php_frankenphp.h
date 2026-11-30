@@ -28,7 +28,8 @@ extern void nr_php_frankenphp_handle_request_end(void);
 
 /*
  * Purpose : Reset the worker request state that a bailout left behind: the
- *           flag that a transaction was begun, and the saved response
+ *           flag that a worker request is being handled, which says nothing
+ *           about whether a transaction records it, and the saved response
  *           headers. Also reset what the gate learned about the thread at
  *           RINIT, with nr_php_frankenphp_gate_rshutdown(), whether the worker
  *           script has made its first call, and the stop time that the

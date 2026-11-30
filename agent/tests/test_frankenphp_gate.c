@@ -834,6 +834,12 @@ static size_t log_count(const char* text) {
  * false and none. An empty value is therefore off, not auto. A quoted value
  * reaches the handler as written.
  */
+#define TEN_XS "xxxxxxxxxx"
+#define HUNDRED_XS \
+  TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS TEN_XS
+/* An invalid value longer than the 256 bytes of NRP_CONFIG. */
+#define LONG_INVALID_VALUE HUNDRED_XS HUNDRED_XS HUNDRED_XS
+
 static void test_ini_worker_mode(void) {
   static const ini_row_t rows[] = {
       /* Not set anywhere: the default. */
@@ -842,6 +848,8 @@ static void test_ini_worker_mode(void) {
          a warning, once, so that the administrator can see why. */
       {"maybe", NR_PHP_FRANKENPHP_SETTING_AUTO, 1},
       {"disabled", NR_PHP_FRANKENPHP_SETTING_AUTO, 1},
+      /* The warning cuts a long value, as NRP_CONFIG does. */
+      {LONG_INVALID_VALUE, NR_PHP_FRANKENPHP_SETTING_AUTO, 1},
       /* An empty value, which is also what an unquoted off becomes. */
       {"", NR_PHP_FRANKENPHP_SETTING_OFF},
       /* on, yes, true and 1 are read as auto, and kept apart so that the agent
@@ -912,10 +920,10 @@ static void test_ini_worker_mode(void) {
         log_count("Invalid " NR_PHP_FRANKENPHP_INI_WORKER_MODE " value"));
 
     if (0 < rows[i].warnings) {
-      char* warning = nr_formatf(
-          "Invalid " NR_PHP_FRANKENPHP_INI_WORKER_MODE
-          " value \"%s\"; using \"auto\" instead.",
-          rows[i].value);
+      /* The same format and bound as the warning's. */
+      char* warning = nr_formatf("Invalid " NR_PHP_FRANKENPHP_INI_WORKER_MODE
+                                 " value " NRP_FMT "; using \"auto\" instead.",
+                                 NRP_CONFIG(rows[i].value));
 
       tlib_pass_if_size_t_equal(what, 1, log_count(warning));
       nr_free(warning);
