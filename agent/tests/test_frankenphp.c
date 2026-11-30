@@ -2944,72 +2944,143 @@ static void test_failed_boot_after_set_appname(void) {
 }
 
 /*
+ * The code that the teardown tests run while FrankenPHP shuts the bootstrap's
+ * request down: each begins a transaction, and says whether it did in $begun.
+ */
+static const struct {
+  const char* label;
+  const char* code;
+} teardown_cases[] = {
+    {"start_transaction",
+     "$begun = newrelic_start_transaction(ini_get('newrelic.appname'));"},
+    {"set_appname",
+     "$begun = newrelic_set_appname(ini_get('newrelic.appname'));"},
+};
+
+/*
  * FrankenPHP shuts the bootstrap's request down inside the first call, after
  * the agent's wrapper ended the bootstrap transaction and before the begin
  * handler runs, and that runs user code: output buffer callbacks and session
- * save handlers. A transaction that code begins is open when the begin handler
- * runs. The begin handler sends it as the bootstrap and then begins the worker
- * request's own transaction, instead of overwriting the open one, which
- * nothing would send or free. Sent from the begin handler, it carries the
- * version and the outcome, as every transaction a worker thread sends does.
- * Captured: [0] the bootstrap that the wrapper ended, [1] the transaction
- * begun in the shutdown, [2] request 1.
+ * save handlers. Then it waits for a request in the same call. A transaction
+ * that code begins is open when the begin handler runs, and has been open
+ * across that wait, which its duration would report. The begin handler
+ * discards it, and then begins the worker request's own transaction, instead
+ * of overwriting the open one, which nothing would send or free (valgrind
+ * checks the leak). Captured: [0] the bootstrap that the wrapper ended, [1]
+ * request 1.
  */
-static void test_txn_begun_in_bootstrap_teardown_is_sent(void) {
-  static const struct {
-    const char* label;
-    const char* code;
-  } cases[] = {
-      {"start_transaction",
-       "$begun = newrelic_start_transaction(ini_get('newrelic.appname'));"},
-      {"set_appname",
-       "$begun = newrelic_set_appname(ini_get('newrelic.appname'));"},
-  };
+static void test_txn_begun_in_bootstrap_teardown_is_discarded(void) {
   size_t i;
 
-  for (i = 0; i < CASE_COUNT(cases); i++) {
+  for (i = 0; i < CASE_COUNT(teardown_cases); i++) {
+    const char* label = teardown_cases[i].label;
     char msg[160];
 
     engine_create("");
     request_start_web_as(RUN_WORKER_BOOTSTRAP, FAKE_CALL);
-    fake.code_before_call = cases[i].code;
+    fake.code_before_call = teardown_cases[i].code;
 
     tlib_php_request_eval(
         "$cb = function () { return 1; };"
         "frankenphp_handle_request($cb);");
 
-    snprintf(msg, sizeof(msg), "teardown, %s: a transaction began",
-             cases[i].label);
+    snprintf(msg, sizeof(msg), "teardown, %s: a transaction began", label);
     pass_if_php_bool(msg, true, "$begun");
-    snprintf(msg, sizeof(msg),
-             "teardown, %s: the bootstrap, the transaction and request 1",
-             cases[i].label);
-    tlib_pass_if_size_t_equal(msg, 3, captured_count);
-    if (3 == captured_count) {
-      snprintf(msg, sizeof(msg), "teardown, %s: the bootstrap", cases[i].label);
+    snprintf(msg, sizeof(msg), "teardown, %s: the bootstrap and request 1",
+             label);
+    tlib_pass_if_size_t_equal(msg, 2, captured_count);
+    if (2 == captured_count) {
+      snprintf(msg, sizeof(msg), "teardown, %s: the bootstrap", label);
       tlib_pass_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[0].name);
-      snprintf(msg, sizeof(msg), "teardown, %s: sent as the bootstrap",
-               cases[i].label);
-      tlib_pass_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[1].name);
-      snprintf(msg, sizeof(msg), "teardown, %s: a background job",
-               cases[i].label);
-      tlib_pass_if_true(msg, captured[1].background, "background=%d",
-                        captured[1].background);
-      snprintf(msg, sizeof(msg), "teardown, %s: the version metric",
-               cases[i].label);
-      pass_if_carries_once(msg, &captured[1], VERSION_METRIC_1_13_1);
-      snprintf(msg, sizeof(msg), "teardown, %s: the outcome metric",
-               cases[i].label);
+      snprintf(msg, sizeof(msg), "teardown, %s: request 1 is its own", label);
+      tlib_fail_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[1].name);
+      tlib_fail_if_str_equal(msg, OUTSIDE_HANDLE_REQUEST_TXN_NAME,
+                             captured[1].name);
+      snprintf(msg, sizeof(msg), "teardown, %s: request 1 is a web transaction",
+               label);
+      tlib_pass_if_false(msg, captured[1].background, "background=%d",
+                         captured[1].background);
+      snprintf(msg, sizeof(msg), "teardown, %s: request 1's outcome metric",
+               label);
       pass_if_carries_once(msg, &captured[1],
                            NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED);
-      snprintf(msg, sizeof(msg), "teardown, %s: request 1 is its own",
-               cases[i].label);
-      tlib_fail_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[2].name);
-      tlib_fail_if_str_equal(msg, OUTSIDE_HANDLE_REQUEST_TXN_NAME,
-                             captured[2].name);
     }
 
     request_end();
+    snprintf(msg, sizeof(msg), "teardown, %s: nothing more at the end", label);
+    tlib_pass_if_size_t_equal(msg, 2, captured_count);
+    engine_destroy();
+  }
+}
+
+/*
+ * On an unsupported version a transaction can begin in the bootstrap teardown
+ * too: nr_php_txn_begin refuses only while a worker request is in progress,
+ * and none is yet. The begin handler discards it before it checks the mode,
+ * as on an instrumented thread. Kept open, request 1 would run into it, and
+ * the end of the call would send it with request 1's segments, its uncaught
+ * exception and its request data, although an unsupported worker sends only
+ * its bootstrap.
+ */
+static void test_txn_begun_in_bootstrap_teardown_unsupported(void) {
+  size_t i;
+  size_t j;
+
+  for (i = 0; i < CASE_COUNT(teardown_cases); i++) {
+    const char* label = teardown_cases[i].label;
+    char msg[160];
+
+    engine_create_version("", "v1.11.1");
+    request_start_web_as(RUN_WORKER_BOOTSTRAP, FAKE_CALL_AND_FINISH);
+    NR_PHP_PROCESS_GLOBALS(expensive_min) = 0;
+    fake.code_before_call = teardown_cases[i].code;
+
+    tlib_php_request_eval(
+        "function request_one_work() { return 1; }"
+        "$ran = false;"
+        "$cb = function () {"
+        "  $GLOBALS['ran'] = (1 === request_one_work());"
+        "  throw new RuntimeException('request one failed');"
+        "};"
+        "frankenphp_handle_request($cb);");
+
+    snprintf(msg, sizeof(msg), "unsupported teardown, %s: a transaction began",
+             label);
+    pass_if_php_bool(msg, true, "$begun");
+    snprintf(msg, sizeof(msg), "unsupported teardown, %s: request 1 ran",
+             label);
+    pass_if_php_bool(msg, true, "$ran");
+    snprintf(msg, sizeof(msg),
+             "unsupported teardown, %s: no transaction in request 1", label);
+    tlib_pass_if_true(msg, fake.after_call[0].txn_is_null,
+                      "NRPRG(txn) was not NULL");
+    snprintf(msg, sizeof(msg), "unsupported teardown, %s: the bootstrap only",
+             label);
+    tlib_pass_if_size_t_equal(msg, 1, captured_count);
+    snprintf(msg, sizeof(msg), "unsupported teardown, %s: the bootstrap",
+             label);
+    tlib_pass_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[0].name);
+
+    for (j = 0; j < captured_count; j++) {
+      snprintf(msg, sizeof(msg),
+               "unsupported teardown, %s: no request 1 segment in [%zu]", label,
+               j);
+      tlib_pass_if_false(
+          msg,
+          segment_names_have(captured[j].segment_names,
+                             "Custom/request_one_work"),
+          "segment_names=%s", NRSAFESTR(captured[j].segment_names));
+      snprintf(msg, sizeof(msg),
+               "unsupported teardown, %s: no request 1 exception in [%zu]",
+               label, j);
+      tlib_pass_if_null(msg, nr_strstr(NRSAFESTR(captured[j].error_message),
+                                       "request one failed"));
+    }
+
+    request_end();
+    snprintf(msg, sizeof(msg),
+             "unsupported teardown, %s: nothing more at the end", label);
+    tlib_pass_if_size_t_equal(msg, 1, captured_count);
     engine_destroy();
   }
 }
@@ -5158,7 +5229,8 @@ void test_main(void* p NRUNUSED) {
   test_frozen_background_bootstrap_not_marked_again();
   test_named_bootstrap_replacement_is_background();
   test_failed_boot_after_set_appname();
-  test_txn_begun_in_bootstrap_teardown_is_sent();
+  test_txn_begun_in_bootstrap_teardown_is_discarded();
+  test_txn_begun_in_bootstrap_teardown_unsupported();
   test_outside_handle_request_txn_keeps_request_data();
   test_second_worker_lifetime();
   test_requests_started_on_canary_thread();

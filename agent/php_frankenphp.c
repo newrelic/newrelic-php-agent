@@ -392,6 +392,33 @@ static void nr_php_frankenphp_request_handler_fcall_begin(
   }
 
   nrl_verbosedebug(NRL_INSTRUMENT, "frankenphp_request_handler_fcall_begin");
+
+  // FrankenPHP's bootstrap teardown runs user code (output buffer callbacks,
+  // session shutdown) inside the first call, after the wrapper ended the
+  // bootstrap transaction and before this handler, and then waits for a
+  // request in the same call:
+  // https://github.com/php/frankenphp/blob/v1.11.2/threadworker.go#L203-L223
+  // https://github.com/php/frankenphp/blob/v1.11.2/frankenphp.c#L381-L407
+  // nr_php_txn_begin doesn't refuse then, whatever the mode, because no worker
+  // request is in progress yet. A transaction that code began has been open
+  // across the wait, and the agent has no hook between the teardown and the
+  // wait to stop it, so its duration would report the idle time. It is
+  // discarded, as nr_php_frankenphp_confirm_after_rinit discards one: not sent,
+  // and not left open for the worker request to run into, which on a thread
+  // whose mode isn't instrumented would send it with the request's data. This
+  // comes before the mode check for that reason. Under off nothing is open
+  // here: nr_php_txn_begin refuses, and the confirmation discards the RINIT
+  // transaction.
+  if (NULL != NRPRG(txn)) {
+    nrl_verbosedebug(NRL_INSTRUMENT,
+                     "frankenphp worker thread, discarding a transaction begun "
+                     "in the bootstrap teardown");
+    // As in nr_php_frankenphp_confirm_after_rinit: the thread's Composer
+    // package scan belongs to the next transaction that the thread sends.
+    NRTXN(composer_info.entry) = NULL;
+    nr_php_txn_end(1, 0);
+  }
+
   // The worker request is in progress before its transaction begins, or
   // nr_php_frankenphp_txn_starting would take the transaction for one begun
   // outside a worker request, and make it a background job without its queue
@@ -406,18 +433,6 @@ static void nr_php_frankenphp_request_handler_fcall_begin(
                      "whose worker mode isn't instrumented, not beginning a "
                      "transaction");
     return;
-  }
-
-  // FrankenPHP's bootstrap teardown runs user code (output buffer callbacks,
-  // session shutdown) inside the first call, after the wrapper ended the
-  // bootstrap transaction and before this handler:
-  // https://github.com/php/frankenphp/blob/v1.11.2/threadworker.go#L203-L210
-  // https://github.com/php/frankenphp/blob/v1.11.2/frankenphp.c#L381-L407
-  // A transaction that code began is sent as the bootstrap, not overwritten
-  // and leaked by the transaction that begins now.
-  if (NULL != NRPRG(txn)) {
-    nr_php_frankenphp_name_open_txn(false);
-    nr_php_frankenphp_txn_end_without_request_data(0);
   }
 
   // start web transaction at the start of web request handling
