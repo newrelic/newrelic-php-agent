@@ -21,33 +21,49 @@
  * setting is the exception: agent/scripts/newrelic.ini.template and some
  * comments spell its name out too.
  *
- * The worker-mode version metric below is replaced by a metric on every
- * FrankenPHP transaction, with its own name.
+ * Each name that ends in / is a prefix, which
+ * nr_php_frankenphp_version_metric_name() follows with the FrankenPHP version.
  */
 
 /* The INI setting that turns worker mode instrumentation on or off. */
 #define NR_PHP_FRANKENPHP_INI_WORKER_MODE "newrelic.frankenphp.worker_mode"
 
-/* TODO-NAME: followed by X.Y.Z, or unknown. */
-#define NR_PHP_FRANKENPHP_METRIC_WORKER_MODE \
-  "Supportability/PHP/FrankenPHP/WorkerMode/Version/"
-
-/* A worker thread on a version the setting doesn't allow. */
-#define NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED \
-  "Supportability/PHP/FrankenPHP/Worker/Unsupported"
+/* On every FrankenPHP transaction the agent sends, classic mode included. */
+#define NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX \
+  "Supportability/PHP/FrankenPHP/Version/"
 
 /*
- * The unsupported metric's prefix, followed by the version as read, cut to 16
- * bytes and sanitised, or unknown when there is none.
+ * The three outcomes of a worker thread, one of which goes on every
+ * transaction the thread sends in its worker lifetime, once the agent knows
+ * it is a worker thread.
  */
+
+/* A version the agent supports. */
+#define NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED \
+  "Supportability/PHP/FrankenPHP/Worker/Instrumented"
+
+/*
+ * A version the agent doesn't support, which the setting force instruments
+ * anyway. The prefix is followed by the version.
+ */
+#define NR_PHP_FRANKENPHP_METRIC_FORCED \
+  "Supportability/PHP/FrankenPHP/Worker/Forced"
+#define NR_PHP_FRANKENPHP_METRIC_FORCED_PREFIX \
+  NR_PHP_FRANKENPHP_METRIC_FORCED "/"
+
+/*
+ * A version the setting doesn't allow. The prefix is followed by the version.
+ */
+#define NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED \
+  "Supportability/PHP/FrankenPHP/Worker/Unsupported"
 #define NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX \
   NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED "/"
 
 /*
- * How many bytes of the version the unsupported metric keeps. A release's
- * version fits, and so do the first 16 hex digits of the git SHA that a
- * static build without a version reports, which are enough to name the
- * commit.
+ * How many bytes of a version that doesn't parse a metric name keeps. A
+ * release's version fits, and so do the first 16 hex digits of the git SHA
+ * that a static build without a version reports, which are enough to name
+ * the commit.
  */
 #define NR_PHP_FRANKENPHP_VERSION_METRIC_MAX 16
 
@@ -256,8 +272,8 @@ typedef enum {
  * Purpose : Classify the script run, and begin its transaction. RINIT calls
  *           this on FrankenPHP instead of beginning the transaction itself.
  *
- *           First it drops the metrics that are still pending from the last
- *           script run on the thread, which no transaction consumed.
+ *           First it drops the last script run's outcome, and the metrics
+ *           that are still pending from it, which no transaction consumed.
  *
  *           The run is classified once, from the request URI and the
  *           FRANKENPHP_WORKER variable, and the answer is kept until
@@ -288,9 +304,34 @@ extern nr_php_frankenphp_thread_role_t nr_php_frankenphp_thread_role(void);
 extern nr_php_frankenphp_mode_t nr_php_frankenphp_thread_mode(void);
 
 /*
+ * Which outcome metric the transactions that the current thread sends carry.
+ * It is decided with the mode, when the thread becomes a worker thread, and
+ * lasts for the worker lifetime: it outlives RSHUTDOWN, because a transaction
+ * still open then is sent in post-deactivate, and the next RINIT clears it.
+ */
+typedef enum {
+  /* Not a worker thread, or one under off: no outcome metric. */
+  NR_PHP_FRANKENPHP_OUTCOME_NONE = 0,
+  /* Worker/Instrumented. */
+  NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED,
+  /* Worker/Forced and Worker/Forced/<version>. */
+  NR_PHP_FRANKENPHP_OUTCOME_FORCED,
+  /* Worker/Unsupported and Worker/Unsupported/<version>. */
+  NR_PHP_FRANKENPHP_OUTCOME_UNSUPPORTED
+} nr_php_frankenphp_outcome_t;
+
+/*
+ * Purpose : Tell which outcome metric the current thread's transactions carry.
+ *
+ * Returns : The outcome of the thread's worker lifetime, or
+ *           NR_PHP_FRANKENPHP_OUTCOME_NONE.
+ */
+extern nr_php_frankenphp_outcome_t nr_php_frankenphp_thread_outcome(void);
+
+/*
  * Purpose : Make the current thread a worker thread, once a call has shown
  *           that RINIT took it for classic mode wrongly, and decide its mode
- *           as RINIT does for a worker bootstrap.
+ *           and its outcome as RINIT does for a worker bootstrap.
  *
  *           It also makes the detected-late metric pending, for the next
  *           transaction the thread sends, and logs a warning, once per
@@ -303,21 +344,21 @@ extern void nr_php_frankenphp_confirm_worker_thread(void);
  * Purpose : Forget what RINIT learned about the current thread: its role and
  *           mode, the run's classification and the request URI.
  *
- *           The pending metrics are kept: a transaction still open when the
- *           script run ends is sent after RSHUTDOWN, and carries them.
+ *           The outcome and the pending metrics are kept: a transaction still
+ *           open when the script run ends is sent after RSHUTDOWN, and carries
+ *           them.
  */
 extern void nr_php_frankenphp_gate_rshutdown(void);
 
 /*
  * The supportability metrics that wait for the next transaction the thread
- * sends, as bits. The transaction that would carry them often doesn't exist
- * when the agent learns of them, as on a cold start, so they go on whichever
- * transaction the thread sends next in the worker lifetime.
+ * sends, as bits. Unlike the version and the outcome, which go on every
+ * transaction, each of these goes on one: the next one the thread sends in
+ * the worker lifetime, because the transaction that should carry it often
+ * doesn't exist when the agent learns of it, as on a cold start.
  */
 typedef enum {
-  /* The thread is a worker thread on a version the setting doesn't allow. */
-  NR_PHP_FRANKENPHP_PENDING_UNSUPPORTED = 1,
-  /* RINIT took a worker thread for classic mode. */
+  /* RINIT took a worker thread for classic mode: Worker/detectedLate. */
   NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE = 2
 } nr_php_frankenphp_pending_t;
 
@@ -329,27 +370,37 @@ typedef enum {
 extern unsigned nr_php_frankenphp_thread_pending_metrics(void);
 
 /*
- * Purpose : Build the name of the unsupported metric for a version.
+ * Purpose : Build the name of a metric that ends in the FrankenPHP version.
  *
- *           The last segment is unknown when the version is NULL or empty.
- *           Otherwise it is the first NR_PHP_FRANKENPHP_VERSION_METRIC_MAX
- *           bytes of the version, with every byte other than an ASCII letter,
- *           a digit, ., _, + or - replaced by _, so that the version can't add
- *           segments to the name or make it invalid UTF-8.
+ *           A version that nr_php_frankenphp_parse_version() parses is
+ *           rendered as X.Y.Z, without the leading v, so that v1.13.1 and
+ *           1.13.1 give the same name. Any other version is rendered as
+ *           unknown when it is NULL or empty, and otherwise as its first
+ *           NR_PHP_FRANKENPHP_VERSION_METRIC_MAX bytes, with every byte other
+ *           than an ASCII letter, a digit, ., _, + or - replaced by _, so that
+ *           the version can't add segments to the name or make it invalid
+ *           UTF-8.
  *
- * Params  : 1. The version as read from FrankenPHP. May be NULL.
+ * Params  : 1. The metric's prefix, which ends in /.
+ *           2. The version as read from FrankenPHP. May be NULL.
  *
- * Returns : The metric name, which the caller must free.
+ * Returns : The metric name, which the caller must free, or NULL when the
+ *           prefix is NULL.
  */
-extern char* nr_php_frankenphp_unsupported_metric_name(const char* version);
+extern char* nr_php_frankenphp_version_metric_name(const char* prefix,
+                                                   const char* version);
 
 /*
- * Purpose : Add the pending metrics to a transaction that is about to be
- *           sent. They stay pending until nr_php_frankenphp_txn_sent() says
- *           that the send succeeded.
+ * Purpose : Add the FrankenPHP metrics to a transaction that is about to be
+ *           sent: Version/<version>, then the thread's outcome metrics, if
+ *           it has an outcome, then the pending metrics. The version and the
+ *           outcome go on every transaction, so they are never pending. The
+ *           pending metrics stay pending until nr_php_frankenphp_txn_sent()
+ *           says that the send succeeded.
  *
- *           It reads no thread state but the pending metrics, so it also
- *           works in post-deactivate, after RSHUTDOWN.
+ *           It reads no thread state but the outcome and the pending metrics,
+ *           both of which outlive RSHUTDOWN, so it also works in
+ *           post-deactivate.
  *
  * Params  : 1. The transaction.
  */
@@ -357,7 +408,8 @@ extern void nr_php_frankenphp_txn_sending(nrtxn_t* txn);
 
 /*
  * Purpose : Clear the pending metrics, once the transaction that carries them
- *           has been sent.
+ *           has been sent. The outcome is kept for the thread's next
+ *           transaction.
  */
 extern void nr_php_frankenphp_txn_sent(void);
 

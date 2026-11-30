@@ -75,19 +75,6 @@ extern void nr_php_frankenphp_txn_starting(nrtxn_t* txn);
  */
 extern bool nr_php_frankenphp_txn_begin_refused(void);
 
-/*
- * Purpose : Add the worker-mode metric to a transaction that nr_php_txn_begin
- *           has begun on a worker thread during a worker request, when worker
- *           mode is instrumented: the begin handler's own, or one that
- *           newrelic_set_appname() or the request handler begins in its
- *           place. The metric names the FrankenPHP version as X.Y.Z, or
- *           unknown. nr_php_txn_begin calls this on FrankenPHP at the end of a
- *           successful begin.
- *
- * Params  : 1. The transaction that was begun.
- */
-extern void nr_php_frankenphp_txn_begun(nrtxn_t* txn);
-
 #endif
 
 #endif

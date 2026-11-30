@@ -678,26 +678,4 @@ bool nr_php_frankenphp_txn_begin_refused(void) {
 
   return false;
 }
-
-void nr_php_frankenphp_txn_begun(nrtxn_t* txn) {
-  nr_php_frankenphp_version_t version = {0, 0, 0};
-  char* name;
-
-  if (NULL == txn || !nr_php_frankenphp_worker_request.in_progress
-      || !nr_php_frankenphp_worker_in_mode(
-          NR_PHP_FRANKENPHP_MODE_INSTRUMENTED)) {
-    return;
-  }
-
-  if (nr_php_frankenphp_parse_version(
-          NR_PHP_PROCESS_GLOBALS(frankenphp_version), &version)) {
-    name = nr_formatf(NR_PHP_FRANKENPHP_METRIC_WORKER_MODE "%d.%d.%d",
-                      version.major, version.minor, version.patch);
-  } else {
-    name = nr_strdup(NR_PHP_FRANKENPHP_METRIC_WORKER_MODE "unknown");
-  }
-
-  nrm_force_add(txn->unscoped_metrics, name, 0);
-  nr_free(name);
-}
 #endif /* ZTS */

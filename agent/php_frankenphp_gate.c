@@ -19,10 +19,27 @@
 
 /*
  * agent-specs limits a metric name to 255 bytes. Neither the agent nor the
- * daemon checks it, so make sure that a renamed prefix can't break it.
+ * daemon checks it, so make sure that a renamed prefix can't break it. The
+ * longest version segment is a parsed X.Y.Z with three INT_MAXs: three times
+ * ten digits and two dots, longer than the cut of a version that doesn't
+ * parse.
  */
+#define NR_PHP_FRANKENPHP_PARSED_VERSION_MAX (3 * 10 + 2)
+
+_Static_assert(INT_MAX == 2147483647, "the longest X.Y.Z assumes a 32-bit int");
+_Static_assert(NR_PHP_FRANKENPHP_PARSED_VERSION_MAX
+                   >= NR_PHP_FRANKENPHP_VERSION_METRIC_MAX,
+               "the longest version segment is a parsed one");
+_Static_assert(sizeof(NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX) - 1
+                       + NR_PHP_FRANKENPHP_PARSED_VERSION_MAX
+                   <= 255,
+               "the version metric's name must fit in 255 bytes");
+_Static_assert(sizeof(NR_PHP_FRANKENPHP_METRIC_FORCED_PREFIX) - 1
+                       + NR_PHP_FRANKENPHP_PARSED_VERSION_MAX
+                   <= 255,
+               "the forced metric's name must fit in 255 bytes");
 _Static_assert(sizeof(NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX) - 1
-                       + NR_PHP_FRANKENPHP_VERSION_METRIC_MAX
+                       + NR_PHP_FRANKENPHP_PARSED_VERSION_MAX
                    <= 255,
                "the unsupported metric's name must fit in 255 bytes");
 
@@ -273,11 +290,20 @@ typedef struct {
    */
   char rinit_uri[256];
   /*
-   * The nr_php_frankenphp_pending_t bits. Unlike the rest, they outlive
-   * RSHUTDOWN: a transaction still open at the end of the script run is sent
-   * in post-deactivate, after RSHUTDOWN, and carries them. They are dropped
-   * at the next RINIT, so that what one worker lifetime didn't send can't go
-   * on another lifetime's transactions, or on a classic-mode one.
+   * The outcome metrics that every transaction the thread sends carries,
+   * decided with the mode. The version metric, which every FrankenPHP
+   * transaction carries, needs no thread state.
+   *
+   * It and the pending bits outlive RSHUTDOWN, unlike the rest: a
+   * transaction still open at the end of the script run is sent in
+   * post-deactivate, after RSHUTDOWN, and carries them. Both are cleared at
+   * the next RINIT, so that one worker lifetime's can't go on another
+   * lifetime's transactions, or on a classic-mode one.
+   */
+  nr_php_frankenphp_outcome_t outcome;
+  /*
+   * The nr_php_frankenphp_pending_t bits: the metrics that go on the next
+   * transaction the thread sends, and that a successful send consumes.
    */
   unsigned pending;
 } nr_php_frankenphp_thread_t;
@@ -287,6 +313,7 @@ static nrt_thread_local nr_php_frankenphp_thread_t nr_php_frankenphp_thread
        .mode = NR_PHP_FRANKENPHP_MODE_INSTRUMENTED,
        .run = NR_PHP_FRANKENPHP_RUN_CLASSIC,
        .rinit_uri = "",
+       .outcome = NR_PHP_FRANKENPHP_OUTCOME_NONE,
        .pending = 0};
 
 static const char* nr_php_frankenphp_setting_name(
@@ -306,15 +333,16 @@ static const char* nr_php_frankenphp_setting_name(
 
 /*
  * Decides the mode of a thread that has just become a worker thread, from the
- * setting and the version read at MINIT, and logs what it means.
+ * setting and the version read at MINIT, and the outcome that every
+ * transaction the thread sends in the worker lifetime carries, and logs what
+ * they mean. Under off there is no outcome.
  *
- * A version that the setting doesn't allow makes the unsupported metric
- * pending, for the next transaction the thread sends, and is logged at
- * warning once per worker lifetime, whether or not a transaction began. A
- * version that only the setting force instruments is logged the same way. Both
- * warnings name the version as read, not as the metric cuts it, because a
- * support engineer needs the exact string. The setting off, and the setting on
- * that is read as auto, are logged once per process.
+ * A version that the setting doesn't allow is logged at warning once per
+ * worker lifetime, whether or not a transaction began. A version that only
+ * the setting force instruments is logged the same way. Both warnings name
+ * the version as read, not as the metrics render it, because a support
+ * engineer needs the exact string. The setting off, and the setting on that
+ * is read as auto, are logged once per process.
  */
 static void nr_php_frankenphp_decide_mode(void) {
   nr_php_frankenphp_setting_t setting
@@ -324,6 +352,7 @@ static void nr_php_frankenphp_decide_mode(void) {
 
   nr_php_frankenphp_thread.mode
       = nr_php_frankenphp_mode_for(setting, version, &forced);
+  nr_php_frankenphp_thread.outcome = NR_PHP_FRANKENPHP_OUTCOME_NONE;
 
   if (NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON == setting
       && nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_ON_MEANS_AUTO)) {
@@ -342,7 +371,7 @@ static void nr_php_frankenphp_decide_mode(void) {
       break;
 
     case NR_PHP_FRANKENPHP_MODE_UNSUPPORTED:
-      nr_php_frankenphp_thread.pending |= NR_PHP_FRANKENPHP_PENDING_UNSUPPORTED;
+      nr_php_frankenphp_thread.outcome = NR_PHP_FRANKENPHP_OUTCOME_UNSUPPORTED;
       nrl_warning(NRL_INIT,
                   "FrankenPHP " NRP_FMT
                   " isn't supported in worker mode "
@@ -354,6 +383,9 @@ static void nr_php_frankenphp_decide_mode(void) {
       break;
 
     case NR_PHP_FRANKENPHP_MODE_INSTRUMENTED:
+      nr_php_frankenphp_thread.outcome
+          = forced ? NR_PHP_FRANKENPHP_OUTCOME_FORCED
+                   : NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED;
       if (forced) {
         nrl_warning(NRL_INIT,
                     "FrankenPHP " NRP_FMT
@@ -401,10 +433,11 @@ void nr_php_frankenphp_rinit(void) {
   const char* request_uri = SG(request_info).request_uri;
 
   /*
-   * What the last script run on this thread left pending, no transaction
-   * consumed. It belongs to that worker lifetime, so drop it before this run
-   * can send anything.
+   * The last script run's outcome, and what it left pending that no
+   * transaction consumed. They belong to that worker lifetime, so drop them
+   * before this run can send anything.
    */
+  nr_php_frankenphp_thread.outcome = NR_PHP_FRANKENPHP_OUTCOME_NONE;
   nr_php_frankenphp_thread.pending = 0;
 
   nr_php_frankenphp_thread.run = nr_php_frankenphp_rinit_classify(request_uri);
@@ -429,7 +462,7 @@ void nr_php_frankenphp_rinit(void) {
        * before the transaction begins, so the begin makes it a background
        * job, as it does every transaction begun on a worker thread outside a
        * worker request. On an unsupported version the bootstrap is recorded
-       * too, and carries the unsupported metric.
+       * too, and carries the unsupported metrics.
        */
       nr_php_txn_begin(0, 0);
       if (NULL != NRPRG(txn)) {
@@ -471,6 +504,10 @@ nr_php_frankenphp_thread_role_t nr_php_frankenphp_thread_role(void) {
 
 nr_php_frankenphp_mode_t nr_php_frankenphp_thread_mode(void) {
   return nr_php_frankenphp_thread.mode;
+}
+
+nr_php_frankenphp_outcome_t nr_php_frankenphp_thread_outcome(void) {
+  return nr_php_frankenphp_thread.outcome;
 }
 
 /*
@@ -518,6 +555,10 @@ void nr_php_frankenphp_confirm_worker_thread(void) {
 }
 
 void nr_php_frankenphp_gate_rshutdown(void) {
+  /*
+   * The outcome and the pending bits are kept, for a transaction that is
+   * still open and is sent in post-deactivate. The next RINIT clears them.
+   */
   nr_php_frankenphp_thread.role = NR_PHP_FRANKENPHP_THREAD_UNKNOWN;
   nr_php_frankenphp_thread.mode = NR_PHP_FRANKENPHP_MODE_INSTRUMENTED;
   nr_php_frankenphp_thread.run = NR_PHP_FRANKENPHP_RUN_CLASSIC;
@@ -540,12 +581,23 @@ static bool nr_php_frankenphp_metric_byte_allowed(unsigned char c) {
          || '-' == c;
 }
 
-char* nr_php_frankenphp_unsupported_metric_name(const char* version) {
+char* nr_php_frankenphp_version_metric_name(const char* prefix,
+                                            const char* version) {
+  nr_php_frankenphp_version_t parsed = {0, 0, 0};
   char segment[NR_PHP_FRANKENPHP_VERSION_METRIC_MAX + 1];
   size_t i;
 
+  if (NULL == prefix) {
+    return NULL;
+  }
+
+  if (nr_php_frankenphp_parse_version(version, &parsed)) {
+    return nr_formatf("%s%d.%d.%d", prefix, parsed.major, parsed.minor,
+                      parsed.patch);
+  }
+
   if (nr_strempty(version)) {
-    return nr_strdup(NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "unknown");
+    return nr_formatf("%sunknown", prefix);
   }
 
   for (i = 0; i < NR_PHP_FRANKENPHP_VERSION_METRIC_MAX && '\0' != version[i];
@@ -557,31 +609,66 @@ char* nr_php_frankenphp_unsupported_metric_name(const char* version) {
   }
   segment[i] = '\0';
 
-  return nr_formatf(NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "%s", segment);
+  return nr_formatf("%s%s", prefix, segment);
+}
+
+/* Adds the metric that the prefix and the version name, once. */
+static void nr_php_frankenphp_add_version_metric(nrtxn_t* txn,
+                                                 const char* prefix,
+                                                 const char* version) {
+  char* name = nr_php_frankenphp_version_metric_name(prefix, version);
+
+  nrm_force_add(txn->unscoped_metrics, name, 0);
+  nr_free(name);
 }
 
 void nr_php_frankenphp_txn_sending(nrtxn_t* txn) {
+  const char* version;
+
   if (NULL == txn) {
     return;
   }
 
+  version = NR_PHP_PROCESS_GLOBALS(frankenphp_version);
+
+  /* Every FrankenPHP transaction, classic mode included. */
+  nr_php_frankenphp_add_version_metric(
+      txn, NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX, version);
+
+  /* Every transaction a worker thread sends, once the agent knows it is one. */
+  switch (nr_php_frankenphp_thread.outcome) {
+    case NR_PHP_FRANKENPHP_OUTCOME_NONE:
+      break;
+
+    case NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED:
+      nrm_force_add(txn->unscoped_metrics,
+                    NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED, 0);
+      break;
+
+    case NR_PHP_FRANKENPHP_OUTCOME_FORCED:
+      nrm_force_add(txn->unscoped_metrics, NR_PHP_FRANKENPHP_METRIC_FORCED, 0);
+      nr_php_frankenphp_add_version_metric(
+          txn, NR_PHP_FRANKENPHP_METRIC_FORCED_PREFIX, version);
+      break;
+
+    case NR_PHP_FRANKENPHP_OUTCOME_UNSUPPORTED:
+      nrm_force_add(txn->unscoped_metrics, NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED,
+                    0);
+      nr_php_frankenphp_add_version_metric(
+          txn, NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX, version);
+      break;
+  }
+
+  /* The next transaction the thread sends, until a send succeeds. */
   if (nr_php_frankenphp_thread.pending
       & NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE) {
     nrm_force_add(txn->unscoped_metrics, NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE,
                   0);
   }
-
-  if (nr_php_frankenphp_thread.pending
-      & NR_PHP_FRANKENPHP_PENDING_UNSUPPORTED) {
-    char* name = nr_php_frankenphp_unsupported_metric_name(
-        NR_PHP_PROCESS_GLOBALS(frankenphp_version));
-
-    nrm_force_add(txn->unscoped_metrics, name, 0);
-    nr_free(name);
-  }
 }
 
 void nr_php_frankenphp_txn_sent(void) {
+  /* The outcome stays: the thread's next transaction carries it too. */
   nr_php_frankenphp_thread.pending = 0;
 }
 

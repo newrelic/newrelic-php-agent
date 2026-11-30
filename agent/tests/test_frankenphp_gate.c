@@ -47,6 +47,18 @@ tlib_parallel_info_t parallel_info
 static void test_names(void) {
   tlib_pass_if_str_equal("the setting", "newrelic.frankenphp.worker_mode",
                          NR_PHP_FRANKENPHP_INI_WORKER_MODE);
+  tlib_pass_if_str_equal("the version metric's prefix",
+                         "Supportability/PHP/FrankenPHP/Version/",
+                         NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX);
+  tlib_pass_if_str_equal("the instrumented metric",
+                         "Supportability/PHP/FrankenPHP/Worker/Instrumented",
+                         NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED);
+  tlib_pass_if_str_equal("the forced metric",
+                         "Supportability/PHP/FrankenPHP/Worker/Forced",
+                         NR_PHP_FRANKENPHP_METRIC_FORCED);
+  tlib_pass_if_str_equal("the forced metric's prefix",
+                         "Supportability/PHP/FrankenPHP/Worker/Forced/",
+                         NR_PHP_FRANKENPHP_METRIC_FORCED_PREFIX);
   tlib_pass_if_str_equal("the unsupported metric",
                          "Supportability/PHP/FrankenPHP/Worker/Unsupported",
                          NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED);
@@ -367,18 +379,29 @@ static void test_mode_for(void) {
 typedef struct {
   const char* version;
   const char* suffix;
-} unsupported_name_row_t;
+} version_name_row_t;
 
 /*
- * The unsupported metric's last segment is the version as read, cut to 16
- * bytes, with every byte outside [0-9A-Za-z._+-] replaced by _, or unknown
- * when there is no version. Valgrind checks that nothing is read past the
- * cut or leaked.
+ * The last segment of a name that ends in the version is X.Y.Z for a version
+ * that parses. Any other version is cut to 16 bytes, with every byte outside
+ * [0-9A-Za-z._+-] replaced by _, or is unknown when there is none. Each
+ * prefix renders the version the same way. Valgrind checks that nothing is
+ * read past the cut or leaked.
  */
-static void test_unsupported_metric_name(void) {
-  static const unsupported_name_row_t rows[] = {
-      {"v1.11.1", "v1.11.1"},
+static void test_version_metric_name(void) {
+  static const char* const prefixes[] = {
+      NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX,
+      NR_PHP_FRANKENPHP_METRIC_FORCED_PREFIX,
+      NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX,
+  };
+  static const char longest_parsed[] = "2147483647.2147483647.2147483647";
+  static const version_name_row_t rows[] = {
+      /* Versions that parse lose the v. */
+      {"v1.11.1", "1.11.1"},
       {"1.13.0", "1.13.0"},
+      {"v2.0.0", "2.0.0"},
+      /* The only way the segment can be longer than 16 bytes. */
+      {"v2147483647.2147483647.2147483647", longest_parsed},
       {"dev", "dev"},
       {NULL, "unknown"},
       {"", "unknown"},
@@ -397,21 +420,36 @@ static void test_unsupported_metric_name(void) {
       {"V1.2.3-RC1", "V1.2.3-RC1"},
       /* Each byte after 09 is next to an allowed range. */
       {"AZaz09*,:@[^`{", "AZaz09________"},
+      /*
+       * The patch doesn't fit in an int, so the version doesn't parse, and
+       * is cut, although its first 16 bytes would parse.
+       */
+      {"v1.11.20000000000", "v1.11.2000000000"},
   };
+  size_t p;
   size_t i;
 
-  for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
-    char what[64];
-    char* expected = nr_formatf(
-        "%s%s", NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX, rows[i].suffix);
-    char* name = nr_php_frankenphp_unsupported_metric_name(rows[i].version);
+  tlib_pass_if_size_t_equal("the longest X.Y.Z is 32 bytes", 32,
+                            sizeof(longest_parsed) - 1);
 
-    snprintf(what, sizeof(what), "unsupported_metric_name, row %zu", i);
-    tlib_pass_if_str_equal(what, expected, name);
+  for (p = 0; p < sizeof(prefixes) / sizeof(prefixes[0]); p++) {
+    for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+      char what[128];
+      char* expected = nr_formatf("%s%s", prefixes[p], rows[i].suffix);
+      char* name
+          = nr_php_frankenphp_version_metric_name(prefixes[p], rows[i].version);
 
-    nr_free(name);
-    nr_free(expected);
+      snprintf(what, sizeof(what), "version_metric_name(%s), row %zu",
+               prefixes[p], i);
+      tlib_pass_if_str_equal(what, expected, name);
+
+      nr_free(name);
+      nr_free(expected);
+    }
   }
+
+  tlib_pass_if_null("version_metric_name with no prefix",
+                    nr_php_frankenphp_version_metric_name(NULL, "v1.13.1"));
 }
 
 typedef struct {
@@ -510,7 +548,7 @@ void test_main(void* p NRUNUSED) {
   test_log_once();
   test_classify_run();
   test_mode_for();
-  test_unsupported_metric_name();
+  test_version_metric_name();
 
   /* Last: it creates engines. */
   test_ini_worker_mode();

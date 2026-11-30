@@ -1214,18 +1214,6 @@ nr_status_t nr_php_txn_begin(const char* appnames,
     }
   }
 
-#ifdef ZTS
-  /*
-   * Every transaction begun during a FrankenPHP worker request carries the
-   * worker-mode metric from its begin: the begin handler's own, and one that
-   * the request handler begins in its place, with newrelic_set_appname() for
-   * example.
-   */
-  if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
-    nr_php_frankenphp_txn_begun(NRPRG(txn));
-  }
-#endif
-
   return NR_SUCCESS;
 }
 
@@ -1405,8 +1393,10 @@ static nr_status_t nr_php_txn_end_internal(int ignoretxn,
 
 #ifdef ZTS
     /*
-     * The FrankenPHP metrics that wait for the next transaction the thread
-     * sends. They stay pending until the send succeeds.
+     * The FrankenPHP metrics: the version and the worker thread's outcome,
+     * which every transaction carries, and those that wait for the next
+     * transaction the thread sends, which stay pending until the send
+     * succeeds.
      */
     if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
       nr_php_frankenphp_txn_sending(txn);

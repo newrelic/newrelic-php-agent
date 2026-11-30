@@ -90,6 +90,8 @@ typedef struct {
    * FRANKENPHP_METRIC_PREFIX, joined with "\n".
    */
   char* frankenphp_metrics;
+  /* The same metrics, each as "<name> <count>\n". */
+  char* frankenphp_metric_counts;
   /* The duration, as every reader of the finished transaction gets it. */
   nrtime_t duration;
   /* The root segment's stop time, relative to the transaction's start. */
@@ -172,15 +174,21 @@ static nrtime_t capture_max_segment_stop(const nrtxn_t* txn) {
   return collector.max_stop;
 }
 
-static char* capture_frankenphp_metrics(const nrtxn_t* txn) {
+/*
+ * Returns the names of the transaction's FrankenPHP metrics, joined with
+ * "\n", and sets counts to the same metrics, each as "<name> <count>\n".
+ */
+static char* capture_frankenphp_metrics(const nrtxn_t* txn, char** counts) {
   nrbuf_t* buf = nr_buffer_create(256, 256);
+  nrbuf_t* counts_buf = nr_buffer_create(256, 256);
   int size = nrm_table_size(txn->unscoped_metrics);
   char* names;
   int i;
 
   for (i = 0; i < size; i++) {
-    const char* name = nrm_get_name(txn->unscoped_metrics,
-                                    nrm_get_metric(txn->unscoped_metrics, i));
+    const nrmetric_t* metric = nrm_get_metric(txn->unscoped_metrics, i);
+    const char* name = nrm_get_name(txn->unscoped_metrics, metric);
+    char* line;
 
     if (0 != nr_strncmp(name, NR_PSTR(FRANKENPHP_METRIC_PREFIX))) {
       continue;
@@ -189,10 +197,17 @@ static char* capture_frankenphp_metrics(const nrtxn_t* txn) {
       nr_buffer_add(buf, NR_PSTR("\n"));
     }
     nr_buffer_add(buf, name, nr_strlen(name));
+
+    line = nr_formatf("%s " NR_TIME_FMT "\n", name, nrm_count(metric));
+    nr_buffer_add(counts_buf, line, nr_strlen(line));
+    nr_free(line);
   }
 
   names = nr_strndup((const char*)nr_buffer_cptr(buf), nr_buffer_len(buf));
+  *counts = nr_strndup((const char*)nr_buffer_cptr(counts_buf),
+                       nr_buffer_len(counts_buf));
   nr_buffer_destroy(&buf);
+  nr_buffer_destroy(&counts_buf);
   return names;
 }
 
@@ -216,7 +231,8 @@ static nr_status_t capture_txndata_tx(const nrtxn_t* txn) {
            != nrm_find(txn->unscoped_metrics,
                        "Supportability/background_status_change_prevented"));
     c->queue_start = txn->status.http_x_start;
-    c->frankenphp_metrics = capture_frankenphp_metrics(txn);
+    c->frankenphp_metrics
+        = capture_frankenphp_metrics(txn, &c->frankenphp_metric_counts);
     c->duration = nr_txn_duration(txn);
     c->root_stop = txn->segment_root->stop_time;
     c->max_segment_stop = capture_max_segment_stop(txn);
@@ -249,6 +265,7 @@ static void capture_reset(void) {
     nr_free(captured[i].agent_attributes);
     nr_free(captured[i].segment_names);
     nr_free(captured[i].frankenphp_metrics);
+    nr_free(captured[i].frankenphp_metric_counts);
     nr_free(captured[i].composer_package_version);
   }
   nr_memset(captured, 0, sizeof(captured));
@@ -290,6 +307,39 @@ static void pass_if_lacks(const char* msg,
                           const char* metric) {
   tlib_pass_if_false(msg, carries_metric(c, metric), "metrics=%s",
                      NRSAFESTR(c->frankenphp_metrics));
+}
+
+/* Passes if the captured transaction counts the given metric exactly once. */
+static void pass_if_carries_once(const char* msg,
+                                 const captured_txn_t* c,
+                                 const char* metric) {
+  char* haystack = nr_formatf("\n%s", NRBLANKSTR(c->frankenphp_metric_counts));
+  char* needle = nr_formatf("\n%s 1\n", metric);
+
+  tlib_pass_if_true(msg, NULL != nr_strstr(haystack, needle), "counts=%s",
+                    NRSAFESTR(c->frankenphp_metric_counts));
+  nr_free(haystack);
+  nr_free(needle);
+}
+
+/*
+ * How many of the captured transaction's metrics start with the prefix. A
+ * prefix that ends in / counts the names under it.
+ */
+static size_t metrics_under(const captured_txn_t* c, const char* prefix) {
+  char* haystack = nr_formatf("\n%s", NRBLANKSTR(c->frankenphp_metrics));
+  char* needle = nr_formatf("\n%s", prefix);
+  const char* cursor = haystack;
+  size_t count = 0;
+
+  while (NULL != (cursor = nr_strstr(cursor, needle))) {
+    count += 1;
+    cursor += nr_strlen(needle);
+  }
+
+  nr_free(haystack);
+  nr_free(needle);
+  return count;
 }
 /* }}} */
 
@@ -2945,9 +2995,9 @@ static void test_txn_after_counter_exit_keeps_request_data(void) {
 
 /* {{{ The setting, the version check and the gate's metrics */
 
-#define VERSION_METRIC_1_13_1 NR_PHP_FRANKENPHP_METRIC_WORKER_MODE "1.13.1"
-#define UNSUPPORTED_METRIC_V1_11_1 \
-  NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "v1.11.1"
+#define VERSION_METRIC_1_13_1 NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX "1.13.1"
+#define UNSUPPORTED_METRIC_1_11_1 \
+  NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "1.11.1"
 
 /* Two calls to a closure that counts its calls in $calls. */
 static const char two_counted_calls[]
@@ -2956,51 +3006,82 @@ static const char two_counted_calls[]
       "frankenphp_handle_request($cb);"
       "frankenphp_handle_request($cb);";
 
-static bool unsupported_pending(void) {
-  return 0
-         != (nr_php_frankenphp_thread_pending_metrics()
-             & NR_PHP_FRANKENPHP_PENDING_UNSUPPORTED);
+/*
+ * Two calls, and a transaction begun between them. When every transaction is
+ * recorded, the capture is: [0] the bootstrap, [1] request 1, [2] the outside
+ * handle_request transaction, [3] request 2.
+ */
+static const char two_calls_and_txn_between[]
+    = "$cb = function () { return 1; };"
+      "frankenphp_handle_request($cb);"
+      "newrelic_start_transaction(ini_get('newrelic.appname'));"
+      "frankenphp_handle_request($cb);";
+
+static bool unsupported_outcome(void) {
+  return NR_PHP_FRANKENPHP_OUTCOME_UNSUPPORTED
+         == nr_php_frankenphp_thread_outcome();
 }
 
 /*
- * Each worker request transaction carries the worker-mode metric, with the
- * version as X.Y.Z, or unknown. The bootstrap and a transaction begun between
- * requests don't: no worker request is in progress then. A transaction that
- * newrelic_set_appname() begins during a request, in place of the one the
- * begin handler began, carries it too, because by default
- * newrelic_set_appname() discards the transaction it ends.
+ * Every FrankenPHP transaction carries the version metric once, with the
+ * version as X.Y.Z when it parses, or unknown when there is none: on a worker
+ * thread the bootstrap, each worker request and a transaction begun outside a
+ * worker request, and every classic-mode transaction, also under off. A
+ * transaction that newrelic_set_appname() begins during a request, in place
+ * of the one the begin handler began, carries it once, because it is added
+ * when a transaction is sent, not when one begins.
  */
-static void test_worker_mode_metric(void) {
+static void test_version_metric(void) {
   static const char unknown_metric[]
-      = NR_PHP_FRANKENPHP_METRIC_WORKER_MODE "unknown";
+      = NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX "unknown";
+  static const char* const versions[] = {"v1.13.1", "1.13.1"};
+  size_t i;
+  size_t t;
 
-  engine_create("");
-  request_start(FAKE_CALL);
-  tlib_php_request_eval(
-      "$cb = function () { return 1; };"
-      "frankenphp_handle_request($cb);"
-      "frankenphp_handle_request($cb);");
-  tlib_pass_if_size_t_equal("worker-mode metric: bootstrap plus two requests",
-                            3, captured_count);
-  pass_if_lacks("worker-mode metric: not on the bootstrap", &captured[0],
-                VERSION_METRIC_1_13_1);
-  pass_if_carries("worker-mode metric: request 1", &captured[1],
-                  VERSION_METRIC_1_13_1);
-  pass_if_carries("worker-mode metric: request 2", &captured[2],
-                  VERSION_METRIC_1_13_1);
+  for (i = 0; i < CASE_COUNT(versions); i++) {
+    char msg[160];
+
+    engine_create_version("", versions[i]);
+    request_start(FAKE_CALL);
+    tlib_php_request_eval(two_calls_and_txn_between);
+    snprintf(msg, sizeof(msg), "version %s: 4 transactions", versions[i]);
+    tlib_pass_if_size_t_equal(msg, 4, captured_count);
+    snprintf(msg, sizeof(msg), "version %s: the outside handle_request one",
+             versions[i]);
+    tlib_pass_if_str_equal(msg, OUTSIDE_HANDLE_REQUEST_TXN_NAME,
+                           captured[2].name);
+    for (t = 0; t < 4 && t < captured_count; t++) {
+      snprintf(msg, sizeof(msg), "version %s: transaction %zu", versions[i], t);
+      pass_if_carries_once(msg, &captured[t], VERSION_METRIC_1_13_1);
+    }
+    request_end();
+
+    request_start_as(RUN_CLASSIC, FAKE_THROW_NOT_WORKER);
+    request_end();
+    snprintf(msg, sizeof(msg), "version %s: a classic-mode request",
+             versions[i]);
+    tlib_pass_if_size_t_equal(msg, 1, captured_count);
+    pass_if_carries_once(msg, &captured[0], VERSION_METRIC_1_13_1);
+    engine_destroy();
+  }
+
+  /* A build with no version. */
+  engine_create_version("", NULL);
+  request_start_as(RUN_CLASSIC, FAKE_THROW_NOT_WORKER);
   request_end();
+  tlib_pass_if_size_t_equal("no version: a classic-mode request", 1,
+                            captured_count);
+  pass_if_carries_once("no version: a classic-mode request", &captured[0],
+                       unknown_metric);
   engine_destroy();
 
-  /* An unknown version, which the setting force instruments. */
-  engine_create_version(WORKER_MODE_INI("force"), "dev");
-  request_start(FAKE_CALL);
-  tlib_php_request_eval(
-      "$cb = function () { return 1; };"
-      "frankenphp_handle_request($cb);");
-  tlib_pass_if_size_t_equal("unknown version: bootstrap plus the request", 2,
-                            captured_count);
-  pass_if_carries("unknown version: the request", &captured[1], unknown_metric);
+  /* off turns off worker mode only. */
+  engine_create(WORKER_MODE_INI("off"));
+  request_start_as(RUN_CLASSIC, FAKE_THROW_NOT_WORKER);
   request_end();
+  tlib_pass_if_size_t_equal("off: a classic-mode request", 1, captured_count);
+  pass_if_carries_once("off: a classic-mode request", &captured[0],
+                       VERSION_METRIC_1_13_1);
   engine_destroy();
 
   /* A replacement that newrelic_set_appname() begins during the request. */
@@ -3017,31 +3098,256 @@ static void test_worker_mode_metric(void) {
   tlib_pass_if_size_t_equal(
       "set_appname in a request: the bootstrap and the replacement", 2,
       captured_count);
-  pass_if_carries("set_appname in a request: the replacement", &captured[1],
-                  VERSION_METRIC_1_13_1);
+  pass_if_carries_once("set_appname in a request: the replacement",
+                       &captured[1], VERSION_METRIC_1_13_1);
   request_end();
   engine_destroy();
+}
+
+/*
+ * Passes if the captured transaction carries the outcome metrics of the given
+ * outcome, each once, and none of the other outcomes' metrics. version is the
+ * <v> that the versioned names end in.
+ */
+static void pass_if_outcome(const char* label,
+                            const captured_txn_t* c,
+                            nr_php_frankenphp_outcome_t outcome,
+                            const char* version) {
+  bool instrumented = (NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED == outcome);
+  bool forced = (NR_PHP_FRANKENPHP_OUTCOME_FORCED == outcome);
+  bool unsupported = (NR_PHP_FRANKENPHP_OUTCOME_UNSUPPORTED == outcome);
+  char* forced_name = nr_formatf("%s%s", NR_PHP_FRANKENPHP_METRIC_FORCED_PREFIX,
+                                 NRSAFESTR(version));
+  char* unsupported_name = nr_formatf(
+      "%s%s", NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX, NRSAFESTR(version));
+  char msg[200];
+
+  snprintf(msg, sizeof(msg), "%s: Instrumented", label);
+  tlib_pass_if_bool_equal(
+      msg, instrumented,
+      carries_metric(c, NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED));
+  snprintf(msg, sizeof(msg), "%s: Forced", label);
+  tlib_pass_if_bool_equal(msg, forced,
+                          carries_metric(c, NR_PHP_FRANKENPHP_METRIC_FORCED));
+  snprintf(msg, sizeof(msg), "%s: names under Forced/", label);
+  tlib_pass_if_size_t_equal(
+      msg, forced ? 1 : 0,
+      metrics_under(c, NR_PHP_FRANKENPHP_METRIC_FORCED_PREFIX));
+  snprintf(msg, sizeof(msg), "%s: Unsupported", label);
+  tlib_pass_if_bool_equal(
+      msg, unsupported,
+      carries_metric(c, NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED));
+  snprintf(msg, sizeof(msg), "%s: names under Unsupported/", label);
+  tlib_pass_if_size_t_equal(
+      msg, unsupported ? 1 : 0,
+      metrics_under(c, NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX));
+
+  if (instrumented) {
+    snprintf(msg, sizeof(msg), "%s: Instrumented, once", label);
+    pass_if_carries_once(msg, c, NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED);
+  }
+  if (forced) {
+    snprintf(msg, sizeof(msg), "%s: Forced, once", label);
+    pass_if_carries_once(msg, c, NR_PHP_FRANKENPHP_METRIC_FORCED);
+    snprintf(msg, sizeof(msg), "%s: %s, once", label, forced_name);
+    pass_if_carries_once(msg, c, forced_name);
+  }
+  if (unsupported) {
+    snprintf(msg, sizeof(msg), "%s: Unsupported, once", label);
+    pass_if_carries_once(msg, c, NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED);
+    snprintf(msg, sizeof(msg), "%s: %s, once", label, unsupported_name);
+    pass_if_carries_once(msg, c, unsupported_name);
+  }
+
+  nr_free(forced_name);
+  nr_free(unsupported_name);
+}
+
+/*
+ * Passes if the given number of transactions was captured, and each carries
+ * the given outcome.
+ */
+static void pass_if_all_carry_outcome(const char* label,
+                                      size_t expected_count,
+                                      nr_php_frankenphp_outcome_t outcome,
+                                      const char* version) {
+  char msg[200];
+  size_t i;
+
+  snprintf(msg, sizeof(msg), "%s: %zu transactions", label, expected_count);
+  tlib_pass_if_size_t_equal(msg, expected_count, captured_count);
+  for (i = 0; i < captured_count && i < CAPTURE_MAX; i++) {
+    snprintf(msg, sizeof(msg), "%s, transaction %zu", label, i);
+    pass_if_outcome(msg, &captured[i], outcome, version);
+  }
+}
+
+typedef struct {
+  const char* label;
+  const char* ini;
+  const char* version;
+  nr_php_frankenphp_outcome_t outcome;
+  /* The <v> of the versioned outcome name and of Version/. */
+  const char* rendered;
+} outcome_case_t;
+
+/*
+ * Every transaction that a worker thread sends in its worker lifetime, once
+ * the agent knows it is one, carries exactly one of the three outcomes: the
+ * bootstrap, each worker request, and a transaction begun between two calls.
+ * force changes nothing on a supported version. An unsupported worker records
+ * no worker request, so there only the bootstrap and the transaction that the
+ * worker script began itself carry it.
+ */
+static void test_outcome_metrics(void) {
+  static const outcome_case_t cases[] = {
+      {"auto v1.13.1", "", "v1.13.1", NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED,
+       "1.13.1"},
+      {"auto 1.13.1", "", "1.13.1", NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED,
+       "1.13.1"},
+      {"force v1.13.1", WORKER_MODE_INI("force"), "v1.13.1",
+       NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED, "1.13.1"},
+      {"force v1.11.1", WORKER_MODE_INI("force"), "v1.11.1",
+       NR_PHP_FRANKENPHP_OUTCOME_FORCED, "1.11.1"},
+      {"force dev", WORKER_MODE_INI("force"), "dev",
+       NR_PHP_FRANKENPHP_OUTCOME_FORCED, "dev"},
+      {"force, no version", WORKER_MODE_INI("force"), NULL,
+       NR_PHP_FRANKENPHP_OUTCOME_FORCED, "unknown"},
+      {"force, empty version", WORKER_MODE_INI("force"), "",
+       NR_PHP_FRANKENPHP_OUTCOME_FORCED, "unknown"},
+      {"auto v1.11.1", "", "v1.11.1", NR_PHP_FRANKENPHP_OUTCOME_UNSUPPORTED,
+       "1.11.1"},
+  };
+  size_t i;
+  size_t t;
+
+  for (i = 0; i < CASE_COUNT(cases); i++) {
+    const outcome_case_t* oc = &cases[i];
+    bool unsupported = (NR_PHP_FRANKENPHP_OUTCOME_UNSUPPORTED == oc->outcome);
+    char* version_metric = nr_formatf(
+        "%s%s", NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX, oc->rendered);
+    char msg[200];
+
+    engine_create_version(oc->ini, oc->version);
+    request_start(FAKE_CALL);
+    snprintf(msg, sizeof(msg), "%s: the thread's outcome", oc->label);
+    tlib_pass_if_int_equal(msg, oc->outcome,
+                           nr_php_frankenphp_thread_outcome());
+    tlib_php_request_eval(two_calls_and_txn_between);
+
+    /*
+     * Unsupported: [0] the bootstrap, [1] the transaction begun between the
+     * calls. Otherwise every transaction is recorded.
+     */
+    pass_if_all_carry_outcome(oc->label, unsupported ? 2 : 4, oc->outcome,
+                              oc->rendered);
+    snprintf(msg, sizeof(msg), "%s: the bootstrap", oc->label);
+    tlib_pass_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[0].name);
+    for (t = 0; t < captured_count && t < CAPTURE_MAX; t++) {
+      snprintf(msg, sizeof(msg), "%s, transaction %zu: %s", oc->label, t,
+               version_metric);
+      pass_if_carries_once(msg, &captured[t], version_metric);
+    }
+    request_end();
+    nr_free(version_metric);
+    engine_destroy();
+  }
 
   /*
-   * A transaction begun between requests. Captured: [0] bootstrap, [1]
-   * request 1, [2] the outside handle_request transaction, [3] request 2.
+   * A transaction begun after the last call and still open at RSHUTDOWN is
+   * sent in post-deactivate, after RSHUTDOWN forgot the thread's role. It
+   * carries the outcome all the same. Captured: [0] the bootstrap, [1]
+   * request 1, [2] the transaction begun after the call.
    */
   engine_create("");
   request_start(FAKE_CALL);
   tlib_php_request_eval(
       "$cb = function () { return 1; };"
       "frankenphp_handle_request($cb);"
-      "newrelic_start_transaction(ini_get('newrelic.appname'));"
-      "frankenphp_handle_request($cb);");
-  tlib_pass_if_size_t_equal("between requests: 4 transactions", 4,
+      "newrelic_start_transaction(ini_get('newrelic.appname'));");
+  tlib_pass_if_size_t_equal("open at RSHUTDOWN: two sent before the end", 2,
                             captured_count);
-  tlib_pass_if_str_equal("between requests: the outside handle_request one",
-                         OUTSIDE_HANDLE_REQUEST_TXN_NAME, captured[2].name);
-  pass_if_lacks("between requests: no worker-mode metric", &captured[2],
-                VERSION_METRIC_1_13_1);
-  pass_if_carries("between requests: request 2 has it", &captured[3],
-                  VERSION_METRIC_1_13_1);
   request_end();
+  pass_if_all_carry_outcome("open at RSHUTDOWN", 3,
+                            NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED, "1.13.1");
+  tlib_pass_if_str_equal("open at RSHUTDOWN: the outside handle_request one",
+                         OUTSIDE_HANDLE_REQUEST_TXN_NAME, captured[2].name);
+  tlib_pass_if_int_equal("open at RSHUTDOWN: the role is forgotten",
+                         NR_PHP_FRANKENPHP_THREAD_UNKNOWN,
+                         nr_php_frankenphp_thread_role());
+  tlib_pass_if_int_equal("open at RSHUTDOWN: the outcome is kept",
+                         NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED,
+                         nr_php_frankenphp_thread_outcome());
+
+  /* A classic-mode request on the same thread carries no outcome. */
+  request_start_as(RUN_CLASSIC, FAKE_THROW_NOT_WORKER);
+  tlib_pass_if_int_equal("classic mode: no outcome",
+                         NR_PHP_FRANKENPHP_OUTCOME_NONE,
+                         nr_php_frankenphp_thread_outcome());
+  request_end();
+  tlib_pass_if_size_t_equal("classic mode: one transaction", 1, captured_count);
+  tlib_pass_if_size_t_equal(
+      "classic mode: no Worker/ metric", 0,
+      metrics_under(&captured[0], "Supportability/PHP/FrankenPHP/Worker/"));
+  engine_destroy();
+
+  /* Under off a worker thread has no outcome. */
+  engine_create(WORKER_MODE_INI("off"));
+  request_start(FAKE_CALL);
+  tlib_pass_if_int_equal("off: no outcome", NR_PHP_FRANKENPHP_OUTCOME_NONE,
+                         nr_php_frankenphp_thread_outcome());
+  request_end();
+  engine_destroy();
+
+  /*
+   * A thread that RINIT took for classic mode. The transaction that the
+   * confirmation sends as the bootstrap carries detectedLate and the outcome;
+   * the requests after it carry the outcome only. Captured: [0] the RINIT
+   * transaction, [1] request 1, [2] request 2.
+   */
+  engine_create("");
+  request_start_web_as(RUN_BOOTSTRAP_URI_NO_ENV, FAKE_CALL);
+  tlib_pass_if_int_equal("canary: no outcome at RINIT",
+                         NR_PHP_FRANKENPHP_OUTCOME_NONE,
+                         nr_php_frankenphp_thread_outcome());
+  tlib_php_request_eval(two_counted_calls);
+  pass_if_all_carry_outcome("canary", 3, NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED,
+                            "1.13.1");
+  pass_if_carries_once("canary, the bootstrap: detectedLate", &captured[0],
+                       NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+  pass_if_lacks("canary, request 1: no detectedLate", &captured[1],
+                NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+  pass_if_lacks("canary, request 2: no detectedLate", &captured[2],
+                NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+  request_end();
+  engine_destroy();
+
+  /*
+   * Each worker lifetime decides its own outcome. Here a server reload in
+   * between changes the version from one that force instruments to one that
+   * is supported. After them a classic-mode run on the same thread has none.
+   */
+  engine_create_version(WORKER_MODE_INI("force"), "v1.11.1");
+  request_start(FAKE_CALL);
+  tlib_php_request_eval(two_counted_calls);
+  pass_if_all_carry_outcome("lifetime 1", 3, NR_PHP_FRANKENPHP_OUTCOME_FORCED,
+                            "1.11.1");
+  request_end();
+
+  nr_php_frankenphp_set_process_info("frankenphp", "v1.13.1");
+  request_start(FAKE_CALL);
+  tlib_php_request_eval(two_counted_calls);
+  pass_if_all_carry_outcome("lifetime 2", 3,
+                            NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED, "1.13.1");
+  request_end();
+
+  request_start_as(RUN_CLASSIC, FAKE_THROW_NOT_WORKER);
+  tlib_pass_if_int_equal("after two lifetimes, classic mode: no outcome",
+                         NR_PHP_FRANKENPHP_OUTCOME_NONE,
+                         nr_php_frankenphp_thread_outcome());
+  request_end();
+  pass_if_all_carry_outcome("after two lifetimes, classic mode", 1,
+                            NR_PHP_FRANKENPHP_OUTCOME_NONE, "1.13.1");
   engine_destroy();
 }
 
@@ -3179,7 +3485,7 @@ static void test_unsupported_failed_boot(void) {
   tlib_pass_if_true("unsupported failed boot: has the error",
                     captured[0].has_error, "the transaction has no error");
   pass_if_carries("unsupported failed boot: the unsupported metric",
-                  &captured[0], UNSUPPORTED_METRIC_V1_11_1);
+                  &captured[0], UNSUPPORTED_METRIC_1_11_1);
 
   engine_destroy();
 }
@@ -3194,17 +3500,18 @@ typedef struct {
 /*
  * On a version that the setting doesn't allow, the agent records the
  * bootstrap and no worker request transactions. The bootstrap carries the
- * unsupported metric, with the version cut and sanitised, and the warning
- * names the version as read. The request handler is still wrapped, so that
+ * unsupported metric, and the versioned one with the version as X.Y.Z, or
+ * cut and sanitised when it doesn't parse, and the warning names the version
+ * as read. The request handler is still wrapped, so that
  * its begin handler marks each worker request as in progress, during which
  * nr_php_txn_begin refuses.
  */
 static void test_unsupported_version(void) {
   static const unsupported_case_t cases[] = {
-      {"v1.11.1", "", "auto", UNSUPPORTED_METRIC_V1_11_1},
+      {"v1.11.1", "", "auto", UNSUPPORTED_METRIC_1_11_1},
       {"dev", "", "auto", NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "dev"},
       {"v1.2.3", WORKER_MODE_INI("force"), "force",
-       NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "v1.2.3"},
+       NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "1.2.3"},
       /*
        * The patch doesn't fit in an int, so the version is unknown, but its
        * first 16 bytes parse as a supported release. The mode comes from the
@@ -3232,6 +3539,9 @@ static void test_unsupported_version(void) {
     snprintf(msg, sizeof(msg), "unsupported %s: the bootstrap's metric",
              version);
     pass_if_carries(msg, &captured[0], cases[i].metric);
+    snprintf(msg, sizeof(msg), "unsupported %s: the version-free metric",
+             version);
+    pass_if_carries(msg, &captured[0], NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED);
     snprintf(msg, sizeof(msg), "unsupported %s: no transaction in call 1",
              version);
     tlib_pass_if_true(msg, fake.after_call[0].txn_is_null,
@@ -3309,9 +3619,9 @@ static void test_unsupported_version(void) {
                             trampolines);
 
   /*
-   * newrelic_set_appname() in the bootstrap discards the RINIT transaction,
-   * which leaves the metric pending, and begins a replacement, which is sent
-   * as the bootstrap at the first call and carries it.
+   * newrelic_set_appname() in the bootstrap discards the RINIT transaction
+   * and begins a replacement, which is sent as the bootstrap at the first
+   * call and carries the unsupported metric.
    */
   request_start(FAKE_CALL);
   tlib_php_request_eval(
@@ -3329,13 +3639,13 @@ static void test_unsupported_version(void) {
   tlib_pass_if_str_equal("unsupported, replaced bootstrap: the bootstrap name",
                          BOOTSTRAP_TXN_NAME, captured[0].name);
   pass_if_carries("unsupported, replaced bootstrap: the metric", &captured[0],
-                  UNSUPPORTED_METRIC_V1_11_1);
+                  UNSUPPORTED_METRIC_1_11_1);
   engine_destroy();
 
   /*
    * No bootstrap begins when the app isn't connected yet at RINIT. The
-   * warning is logged anyway, and the metric stays pending, because no
-   * worker request transaction begins to carry it.
+   * warning is logged anyway, and the thread's outcome is unsupported, for
+   * any transaction the worker script begins itself.
    */
   engine_create_version("", "v1.11.1");
   nr_cmd_appinfo_hook = mock_cmd_appinfo_unknown;
@@ -3346,33 +3656,36 @@ static void test_unsupported_version(void) {
   tlib_php_request_eval(two_counted_calls);
   tlib_pass_if_size_t_equal("unsupported, app unknown: nothing captured", 0,
                             captured_count);
-  tlib_pass_if_true("unsupported, app unknown: the metric is still pending",
-                    unsupported_pending(), "pending=%u",
-                    nr_php_frankenphp_thread_pending_metrics());
+  tlib_pass_if_true("unsupported, app unknown: the outcome",
+                    unsupported_outcome(), "outcome=%d",
+                    (int)nr_php_frankenphp_thread_outcome());
   request_end();
   engine_destroy();
 }
 
 /*
- * The pending metrics last until a transaction is sent or until the next
- * RINIT, not until RSHUTDOWN. Those that nothing consumed in a worker lifetime
- * are dropped at the next RINIT, or they would go on the next classic-mode
- * transaction on the thread.
+ * The outcome lasts until the next RINIT, not until RSHUTDOWN, so that a
+ * transaction sent after RSHUTDOWN carries it. The next RINIT clears it, with
+ * the pending metrics, or it would go on the next classic-mode transaction on
+ * the thread.
  */
 static void test_pending_flags_cleared_at_next_rinit(void) {
   engine_create_version("", "v1.11.1");
   nr_cmd_appinfo_hook = mock_cmd_appinfo_unknown;
   request_start(FAKE_CALL);
   tlib_php_request_eval(two_counted_calls);
-  tlib_pass_if_true("next RINIT: pending after the calls",
-                    unsupported_pending(), "pending=%u",
-                    nr_php_frankenphp_thread_pending_metrics());
+  tlib_pass_if_true("next RINIT: unsupported after the calls",
+                    unsupported_outcome(), "outcome=%d",
+                    (int)nr_php_frankenphp_thread_outcome());
   request_end();
-  tlib_pass_if_true("next RINIT: still pending after RSHUTDOWN",
-                    unsupported_pending(), "pending=%u",
-                    nr_php_frankenphp_thread_pending_metrics());
+  tlib_pass_if_true("next RINIT: still unsupported after RSHUTDOWN",
+                    unsupported_outcome(), "outcome=%d",
+                    (int)nr_php_frankenphp_thread_outcome());
 
   request_start_as(RUN_CLASSIC, FAKE_THROW_NOT_WORKER);
+  tlib_pass_if_int_equal("next RINIT: no outcome in classic mode",
+                         NR_PHP_FRANKENPHP_OUTCOME_NONE,
+                         nr_php_frankenphp_thread_outcome());
   tlib_pass_if_int_equal("next RINIT: nothing pending in classic mode", 0,
                          (int)nr_php_frankenphp_thread_pending_metrics());
   request_end();
@@ -3387,7 +3700,7 @@ static void test_pending_flags_cleared_at_next_rinit(void) {
  */
 static void test_force_allows_technical_floor(void) {
   static const char version_metric[]
-      = NR_PHP_FRANKENPHP_METRIC_WORKER_MODE "1.2.4";
+      = NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX "1.2.4";
   static const char* const forced_versions[] = {"dev", "v1.2.4"};
   size_t i;
 
@@ -3476,7 +3789,7 @@ static void test_on_means_auto(void) {
              i);
     tlib_pass_if_size_t_equal(msg, 1, captured_count);
     pass_if_carries("on, v1.11.1: the unsupported metric", &captured[0],
-                    UNSUPPORTED_METRIC_V1_11_1);
+                    UNSUPPORTED_METRIC_1_11_1);
     pass_if_unsupported_warnings("on, v1.11.1: the warning names auto", 1,
                                  "v1.11.1", "auto");
     request_end();
@@ -3539,7 +3852,7 @@ static void test_canary_unsupported(void) {
   tlib_pass_if_str_equal("canary, unsupported: named as the bootstrap",
                          BOOTSTRAP_TXN_NAME, captured[0].name);
   pass_if_carries("canary, unsupported: the bootstrap's unsupported metric",
-                  &captured[0], UNSUPPORTED_METRIC_V1_11_1);
+                  &captured[0], UNSUPPORTED_METRIC_1_11_1);
   pass_if_carries("canary, unsupported: the bootstrap's detectedLate",
                   &captured[0], NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
   tlib_pass_if_true("canary, unsupported: no transaction in call 1",
@@ -3632,8 +3945,8 @@ static void test_canary_with_setting_off(void) {
 }
 
 /*
- * MINIT runs again on a server reload, and the mode follows the version it
- * reads then.
+ * MINIT runs again on a server reload, and the mode and the outcome follow
+ * the version it reads then.
  */
 static void test_version_changes_on_minit(void) {
   engine_create("");
@@ -3645,7 +3958,9 @@ static void test_version_changes_on_minit(void) {
   tlib_pass_if_size_t_equal("v1.13.1: bootstrap plus the request", 2,
                             captured_count);
   pass_if_lacks("v1.13.1: the bootstrap isn't unsupported", &captured[0],
-                NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED_PREFIX "v1.13.1");
+                NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED);
+  pass_if_carries("v1.13.1: the bootstrap is instrumented", &captured[0],
+                  NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED);
   pass_if_carries("v1.13.1: the request's metric", &captured[1],
                   VERSION_METRIC_1_13_1);
   request_end();
@@ -3661,7 +3976,11 @@ static void test_version_changes_on_minit(void) {
   tlib_pass_if_str_equal("then v1.11.1: the bootstrap", BOOTSTRAP_TXN_NAME,
                          captured[0].name);
   pass_if_carries("then v1.11.1: unsupported", &captured[0],
-                  UNSUPPORTED_METRIC_V1_11_1);
+                  UNSUPPORTED_METRIC_1_11_1);
+  pass_if_carries("then v1.11.1: the version-free unsupported metric",
+                  &captured[0], NR_PHP_FRANKENPHP_METRIC_UNSUPPORTED);
+  pass_if_lacks("then v1.11.1: not instrumented", &captured[0],
+                NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED);
   request_end();
 
   engine_destroy();
@@ -3905,7 +4224,8 @@ static void test_canary_frozen_bootstrap_discarded(void) {
  * The pending metrics are consumed only by a transaction that was sent. Here
  * the bootstrap's send fails, so request 1 carries them too, and its send
  * consumes them. If they were cleared when the bootstrap was about to be sent,
- * request 1 wouldn't carry them.
+ * request 1 wouldn't carry them. The version and the outcome, which every
+ * transaction carries, are on both, once each.
  */
 static void test_pending_flags_survive_failed_send(void) {
   engine_create("");
@@ -3922,8 +4242,16 @@ static void test_pending_flags_survive_failed_send(void) {
                          captured[0].name);
   pass_if_carries("failed send: the bootstrap's detectedLate", &captured[0],
                   NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
-  pass_if_carries("failed send: request 1's detectedLate", &captured[1],
-                  NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+  pass_if_carries_once("failed send: request 1's detectedLate", &captured[1],
+                       NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+  pass_if_carries_once("failed send: the bootstrap's outcome", &captured[0],
+                       NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED);
+  pass_if_carries_once("failed send: request 1's outcome", &captured[1],
+                       NR_PHP_FRANKENPHP_METRIC_INSTRUMENTED);
+  pass_if_carries_once("failed send: the bootstrap's version", &captured[0],
+                       VERSION_METRIC_1_13_1);
+  pass_if_carries_once("failed send: request 1's version", &captured[1],
+                       VERSION_METRIC_1_13_1);
   tlib_pass_if_int_equal("failed send: consumed by request 1", 0,
                          (int)nr_php_frankenphp_thread_pending_metrics());
 
@@ -3951,7 +4279,7 @@ static void test_canary_bootstrap_uri_without_env(void) {
   tlib_pass_if_size_t_equal("canary: 4 transactions", 4, captured_count);
   pass_if_canary_bootstrap("canary, the RINIT transaction", &captured[0]);
   pass_if_lacks_request_data("canary, the RINIT transaction", &captured[0]);
-  pass_if_carries("canary, request 1: the worker-mode metric", &captured[1],
+  pass_if_carries("canary, request 1: the version metric", &captured[1],
                   VERSION_METRIC_1_13_1);
   pass_if_lacks("canary, request 1: no detectedLate", &captured[1],
                 NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
@@ -3960,7 +4288,7 @@ static void test_canary_bootstrap_uri_without_env(void) {
                          OUTSIDE_HANDLE_REQUEST_TXN_NAME, captured[2].name);
   tlib_fail_if_str_equal("canary, request 2: not the bootstrap",
                          BOOTSTRAP_TXN_NAME, captured[3].name);
-  pass_if_carries("canary, request 2: the worker-mode metric", &captured[3],
+  pass_if_carries("canary, request 2: the version metric", &captured[3],
                   VERSION_METRIC_1_13_1);
   tlib_pass_if_size_t_equal("canary: the warning, once", 1,
                             log_count(DETECTED_LATE_WARNING));
@@ -4156,7 +4484,7 @@ static void test_confirmed_by_return_keeps_composer_scan(void) {
  * request handler, so the begin handler never runs and an exception is
  * pending on return: nothing confirms the thread. Its transaction is still
  * open after the call, and the request is recorded as one classic-mode
- * transaction, with no FrankenPHP metrics.
+ * transaction, whose only FrankenPHP metric is the version.
  */
 static void test_canary_not_fired_in_classic_mode(void) {
   engine_create("");
@@ -4186,7 +4514,8 @@ static void test_canary_not_fired_in_classic_mode(void) {
   tlib_pass_if_size_t_equal("classic mode: one transaction", 1, captured_count);
   tlib_fail_if_str_equal("classic mode: not the bootstrap", BOOTSTRAP_TXN_NAME,
                          captured[0].name);
-  tlib_pass_if_str_equal("classic mode: no FrankenPHP metrics", "",
+  tlib_pass_if_str_equal("classic mode: only the version metric",
+                         VERSION_METRIC_1_13_1,
                          NRSAFESTR(captured[0].frankenphp_metrics));
 
   engine_destroy();
@@ -4245,7 +4574,8 @@ void test_main(void* p NRUNUSED) {
   test_requests_started_on_canary_thread();
   test_requests_started_without_open_txn();
   test_txn_after_counter_exit_keeps_request_data();
-  test_worker_mode_metric();
+  test_version_metric();
+  test_outcome_metrics();
   test_setting_off();
   test_unsupported_failed_boot();
   test_unsupported_version();
