@@ -52,6 +52,21 @@ static void zval_stack_dtor(void* e, NRUNUSED void* d) {
 }
 #endif
 
+/*
+ * Begins the request's transaction. On FrankenPHP the gate classifies the
+ * script run first, and begins the transaction itself.
+ */
+static void nr_php_rinit_begin_txn(void) {
+#ifdef ZTS
+  if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
+    nr_php_frankenphp_rinit();
+    return;
+  }
+#endif
+
+  nr_php_txn_begin(0, 0 TSRMLS_CC);
+}
+
 #ifdef TAGS
 void zm_activate_newrelic(void); /* ctags landing pad only */
 #endif
@@ -182,12 +197,7 @@ PHP_RINIT_FUNCTION(newrelic) {
   NRPRG_CTX(predis_command_starts)
       = nr_php_objtable_create((void (*)(void*))nr_predis_command_destroy);
 
-#ifdef ZTS
-  if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
-    nr_php_frankenphp_rinit();
-  } else
-#endif
-    nr_php_txn_begin(0, 0 TSRMLS_CC);
+  nr_php_rinit_begin_txn();
 
   nrl_verbosedebug(NRL_INIT, "RINIT processing done");
 
