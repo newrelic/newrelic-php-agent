@@ -46,6 +46,9 @@ extern void nr_php_frankenphp_rshutdown(void);
  *           run. It is set on every thread, whatever its role, so a caller
  *           checks the role itself.
  *
+ *           Exposed for tests: the agent reads the flag directly, and nothing
+ *           outside the tests calls this.
+ *
  * Returns : True from the first such call until RSHUTDOWN.
  */
 extern bool nr_php_frankenphp_requests_started(void);

@@ -125,10 +125,16 @@
   "; set " NR_PHP_FRANKENPHP_INI_WORKER_MODE \
   "=force to instrument it anyway, which isn't supported"
 
+/*
+ * A FrankenPHP version that nr_php_frankenphp_parse_version() parsed: the
+ * three numbers of X.Y.Z, in order. Each is a non-negative int; the parser
+ * rejects a version whose numbers don't fit. They are compared major first,
+ * then minor, then patch.
+ */
 typedef struct {
-  int major;
-  int minor;
-  int patch;
+  int major; /* X: the major version. */
+  int minor; /* Y: the minor version. */
+  int patch; /* Z: the patch version. */
 } nr_php_frankenphp_version_t;
 
 /*
@@ -361,6 +367,9 @@ typedef enum {
 /*
  * Purpose : Tell which outcome metric the current thread's transactions carry.
  *
+ *           Exposed for tests: the gate reads the outcome directly, and
+ *           nothing outside the tests calls this.
+ *
  * Returns : The outcome of the thread's worker lifetime, or
  *           NR_PHP_FRANKENPHP_OUTCOME_NONE.
  */
@@ -402,6 +411,9 @@ typedef enum {
 
 /*
  * Purpose : Tell which metrics are pending on the current thread.
+ *
+ *           Exposed for tests: the gate reads the pending bits directly, and
+ *           nothing outside the tests calls this.
  *
  * Returns : The nr_php_frankenphp_pending_t bits that are set.
  */
