@@ -89,12 +89,12 @@ typedef struct _nr_php_frankenphp_worker_request_t {
   nrtime_t canary_stop_time;
 
   /*
-   * The absolute start time of the transaction that canary_stop_time is
-   * relative to. User code can replace that transaction before the begin
-   * handler runs, while FrankenPHP shuts the bootstrap's request down, as a
-   * session save handler that calls newrelic_set_appname() can. The stop time
-   * means nothing for the replacement, so it is applied only to a transaction
-   * that started then. Set and cleared with canary_stop_time.
+   * The absolute start time of the transaction that was open, recording or
+   * not, when frankenphp_handle_request was called on a thread that RINIT
+   * took for classic mode, or 0 if none was. It tells
+   * nr_php_frankenphp_confirm_after_rinit whether the transaction open when
+   * the begin handler runs is that one, or one that user code began in the
+   * bootstrap teardown. Set and cleared with canary_stop_time.
    */
   nrtime_t canary_txn_start;
 } nr_php_frankenphp_worker_request_t;
@@ -196,24 +196,31 @@ static nr_status_t nr_php_frankenphp_txn_end_without_request_data(
  * here; the callers and the fields they pass point to them.
  *
  * The request handler's begin handler can show it before the first worker
- * request runs, and send_bootstrap is true. Then the open transaction
- * recorded only the worker bootstrap: it is the one RINIT began, or one that
- * the worker script began in its place. It began while the thread was taken
- * for classic mode, so it wasn't marked as a background job when it began.
- * While its name isn't frozen, it is sent as the bootstrap, named as
- * nr_php_frankenphp_name_open_txn names it, which also makes it a background
- * job. One that the worker script made a background job itself is sent too,
- * and keeps its name if that is frozen. It is stopped at stop_time, when
- * frankenphp_handle_request was called, together with the segments that are
+ * request runs, and send_bootstrap is true. txn_start is the start of the
+ * transaction that was open when frankenphp_handle_request was called, or 0
+ * if none was, and stop_time is when the call was made, relative to that
+ * transaction, or 0 if it wasn't recording. That transaction recorded only the
+ * worker bootstrap: it is the one RINIT began, or one that the worker script
+ * began in its place. It began while the thread was taken for classic mode, so
+ * it wasn't marked as a background job when it began. While its name isn't
+ * frozen, it is sent as the bootstrap, named as nr_php_frankenphp_name_open_txn
+ * names it, which also makes it a background job. One that the worker script
+ * made a background job itself is sent too, and keeps its name if that is
+ * frozen. It is stopped at stop_time, together with the segments that are
  * still open, such as the frame that runs the worker loop, and not after
- * FrankenPHP's wait for a request. stop_time is relative to the transaction
- * that started at txn_start, so it isn't applied to another one, and it is 0
- * for one that wasn't recording: newrelic_end_of_transaction() computed its
- * metrics, apdex and trace already, and moving its stop time would make its
- * event and trace disagree with them. FrankenPHP has set up the first worker
- * request by then, so the transaction is ended without the request data.
+ * FrankenPHP's wait for a request. One that wasn't recording gets no stop
+ * time: newrelic_end_of_transaction() computed its metrics, apdex and trace
+ * already, and moving its stop time would make its event and trace disagree
+ * with them. FrankenPHP has set up the first worker request by then, so the
+ * transaction is ended without the request data.
  *
  * The open transaction is discarded instead when:
+ *   - it didn't start at txn_start. User code in FrankenPHP's bootstrap
+ *     teardown, which runs after the call and before the wait, began it, as a
+ *     session save handler that calls newrelic_set_appname() can. It has been
+ *     open across the wait, and the stop time means nothing for it, so its
+ *     duration would report the idle time. The begin handler discards such a
+ *     transaction on a known worker thread for the same reason.
  *   - it is a web transaction whose name is frozen. The worker script ended it
  *     early with newrelic_end_of_transaction(), or the browser agent's footer
  *     or a CAT response header froze its name while it was still recording.
@@ -249,10 +256,12 @@ static void nr_php_frankenphp_confirm_after_rinit(bool send_bootstrap,
   nr_php_frankenphp_confirm_worker_thread();
 
   // Discarded rather than sent as the bootstrap: everything after the first
-  // return of the call, everything under off, and a web transaction whose
-  // name is frozen, which can't become a background job.
+  // return of the call, everything under off, a transaction that the bootstrap
+  // teardown began, and a web transaction whose name is frozen, which can't
+  // become a background job.
   if (!send_bootstrap
       || NR_PHP_FRANKENPHP_MODE_OFF == nr_php_frankenphp_thread_mode()
+      || (NULL != NRPRG(txn) && txn_start != NRTXN(abs_start_time))
       || (NULL != NRPRG(txn) && NRTXN(status.path_is_frozen)
           && !NRTXN(status.background))) {
     if (NULL != NRPRG(txn)) {
@@ -272,8 +281,7 @@ static void nr_php_frankenphp_confirm_after_rinit(bool send_bootstrap,
   } else if (NULL != NRPRG(txn)) {
     // nr_txn_set_timing moves only the root's stop time, and nothing keeps
     // the other segments within it, so the open ones are stopped first.
-    if (0 != stop_time && txn_start == NRTXN(abs_start_time)
-        && !NRTXN(status.complete)) {
+    if (0 != stop_time && !NRTXN(status.complete)) {
       nr_txn_set_open_segments_stop_time(NRPRG(txn), stop_time);
       nr_txn_set_timing(NRPRG(txn), NRTXN(abs_start_time), stop_time);
     }
@@ -408,8 +416,8 @@ static void nr_php_frankenphp_request_handler_fcall_begin(
   // worker request to run into, which on a thread whose mode isn't
   // instrumented would send it with the request's data. This comes before the
   // mode check for that reason. On a thread that RINIT took for classic mode,
-  // the confirmation above has ended such a transaction already, and under
-  // off nothing is open here: nr_php_txn_begin refuses, and the
+  // the confirmation above has discarded such a transaction already, and
+  // under off nothing is open here: nr_php_txn_begin refuses, and the
   // confirmation discards the RINIT transaction.
   if (NULL != NRPRG(txn)) {
     nrl_verbosedebug(NRL_INSTRUMENT,
@@ -520,15 +528,17 @@ void nr_php_frankenphp_handle_request(INTERNAL_FUNCTION_PARAMETERS) {
   }
 
   // On a thread that RINIT took for classic mode, the request handler's begin
-  // handler may show that this is a worker thread. If the open transaction is
-  // recording, note that it should stop now, before FrankenPHP's bootstrap
-  // teardown and its wait for a request. What the confirmation does with it
-  // is in nr_php_frankenphp_confirm_after_rinit.
+  // handler may show that this is a worker thread. Note which transaction is
+  // open now, before FrankenPHP's bootstrap teardown and its wait for a
+  // request, and, if it is recording, that it should stop now. What the
+  // confirmation does with them is in nr_php_frankenphp_confirm_after_rinit.
   if (NR_PHP_FRANKENPHP_THREAD_CLASSIC == nr_php_frankenphp_thread_role()
-      && nr_php_recording()) {
-    nr_php_frankenphp_worker_request.canary_stop_time
-        = nr_txn_now_rel(NRPRG(txn));
+      && NULL != NRPRG(txn)) {
     nr_php_frankenphp_worker_request.canary_txn_start = NRTXN(abs_start_time);
+    if (nr_php_recording()) {
+      nr_php_frankenphp_worker_request.canary_stop_time
+          = nr_txn_now_rel(NRPRG(txn));
+    }
   }
 
   // On a worker thread, end the transaction that is open, or the request

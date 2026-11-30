@@ -4669,41 +4669,65 @@ static void test_canary_duration_with_loop_in_function(void) {
 }
 
 /*
- * The wrapper's stop time is relative to the start of the transaction that
- * was open then, and goes only on that one. User code can replace it before
- * the request handler begins, as a session save handler that calls
- * newrelic_set_appname() can while FrankenPHP shuts the bootstrap's request
- * down. The replacement is sent as the bootstrap with the duration it has.
- * The RINIT transaction is made to have begun 10 s earlier, so the stop time
- * taken for it is at least 10 s, and it would stop the replacement 10 s after
- * the replacement's own start.
+ * User code in the bootstrap teardown, which FrankenPHP runs inside the first
+ * call, after the agent's wrapper and before the wait for a request, can
+ * begin a transaction: a session save handler that calls
+ * newrelic_set_appname() replaces the RINIT transaction, and one that calls
+ * newrelic_start_transaction() after the bootstrap ended its own begins one
+ * where none was open. Either has been open across the wait, which the
+ * wrapper's stop time can't be applied to, so the confirmation discards it, as
+ * the begin handler discards one on a known worker thread. Nothing is sent
+ * for the bootstrap, so detectedLate stays pending, and request 1 carries it.
  */
-static void test_canary_stop_time_only_for_its_txn(void) {
+static void test_canary_txn_begun_in_teardown_discarded(void) {
+  static const struct {
+    const char* label;
+    const char* bootstrap_code;
+    const char* teardown_code;
+  } cases[] = {
+      {"replaced", NULL,
+       "$begun = newrelic_set_appname(ini_get('newrelic.appname'));"},
+      {"begun where none was open", "newrelic_end_transaction(true);",
+       "$begun = newrelic_start_transaction(ini_get('newrelic.appname'));"},
+  };
+  size_t i;
+
   engine_create("");
-  request_start_web_as(RUN_BOOTSTRAP_URI_NO_ENV, FAKE_CALL);
-  tlib_pass_if_not_null("replaced in the call: a RINIT transaction",
-                        NRPRG(txn));
-  if (NULL != NRPRG(txn)) {
-    NRPRG(txn)->abs_start_time -= 10 * NR_TIME_DIVISOR;
+  for (i = 0; i < CASE_COUNT(cases); i++) {
+    const char* label = cases[i].label;
+    char msg[160];
+
+    request_start_web_as(RUN_BOOTSTRAP_URI_NO_ENV, FAKE_CALL);
+    if (NULL != cases[i].bootstrap_code) {
+      tlib_php_request_eval(cases[i].bootstrap_code);
+      snprintf(msg, sizeof(msg),
+               "teardown canary, %s: no transaction at the call", label);
+      tlib_pass_if_null(msg, NRPRG(txn));
+    }
+    fake.code_before_call = cases[i].teardown_code;
+
+    tlib_php_request_eval(
+        "$cb = function () { return 1; };"
+        "frankenphp_handle_request($cb);");
+
+    snprintf(msg, sizeof(msg), "teardown canary, %s: a transaction began",
+             label);
+    pass_if_php_bool(msg, true, "$begun");
+    snprintf(msg, sizeof(msg), "teardown canary, %s: a worker thread", label);
+    tlib_pass_if_int_equal(msg, NR_PHP_FRANKENPHP_THREAD_WORKER,
+                           nr_php_frankenphp_thread_role());
+    snprintf(msg, sizeof(msg), "teardown canary, %s: request 1 only", label);
+    tlib_pass_if_size_t_equal(msg, 1, captured_count);
+    snprintf(msg, sizeof(msg),
+             "teardown canary, %s: request 1 isn't the bootstrap", label);
+    tlib_fail_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[0].name);
+    snprintf(msg, sizeof(msg), "teardown canary, %s: request 1's detectedLate",
+             label);
+    pass_if_carries_once(msg, &captured[0],
+                         NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+
+    request_end();
   }
-  fake.code_before_call
-      = "$replaced = newrelic_set_appname(ini_get('newrelic.appname'));";
-
-  tlib_php_request_eval(
-      "$cb = function () { return 1; };"
-      "frankenphp_handle_request($cb);");
-
-  pass_if_php_bool("replaced in the call: a replacement began", true,
-                   "$replaced");
-  tlib_pass_if_size_t_equal("replaced in the call: it and request 1", 2,
-                            captured_count);
-  tlib_pass_if_str_equal("replaced in the call: sent as the bootstrap",
-                         BOOTSTRAP_TXN_NAME, captured[0].name);
-  tlib_pass_if_true("replaced in the call: not stopped by the old stop time",
-                    captured[0].root_stop < 10 * NR_TIME_DIVISOR,
-                    "root_stop=" NR_TIME_FMT, captured[0].root_stop);
-
-  request_end();
   engine_destroy();
 }
 
@@ -5275,7 +5299,7 @@ void test_main(void* p NRUNUSED) {
   test_version_changes_on_minit();
   test_canary_bootstrap_duration_excludes_wait();
   test_canary_duration_with_loop_in_function();
-  test_canary_stop_time_only_for_its_txn();
+  test_canary_txn_begun_in_teardown_discarded();
   test_canary_frozen_bootstrap_discarded();
   test_canary_bootstrap_html_with_browser_agent_discarded();
   test_pending_flags_survive_failed_send();
