@@ -3210,6 +3210,8 @@ static void pass_if_took_no_inbound_headers(const char* label,
     snprintf(msg, sizeof(msg), "%s: no CAT caller's guid", label);
     tlib_pass_if_null(msg, c->cat_inbound_guid);
   } else {
+    snprintf(msg, sizeof(msg), "%s: a trace ID", label);
+    tlib_pass_if_not_null(msg, c->trace_id);
     snprintf(msg, sizeof(msg), "%s: its own trace ID", label);
     tlib_pass_if_true(msg, 0 != nr_strcmp(INBOUND_TRACE_ID, c->trace_id),
                       "trace_id=%s", NRSAFESTR(c->trace_id));
@@ -3680,6 +3682,22 @@ static void test_setting_off(void) {
   request_end();
   tlib_pass_if_size_t_equal("off: nothing captured at the end", 0,
                             captured_count);
+
+  /*
+   * A refused begin zeroes the transaction globals too, as a begin that fails
+   * for want of a daemon or a license does.
+   */
+  request_start(FAKE_CALL);
+  NRTXNGLOBAL(execute_count) = 7;
+  NRTXNGLOBAL(curl_ignore_setopt) = 1;
+  tlib_pass_if_status_failure("off: the begin is refused",
+                              nr_php_txn_begin(NULL, NULL));
+  tlib_pass_if_null("off: no transaction after the refused begin", NRPRG(txn));
+  tlib_pass_if_int_equal("off: the refused begin zeroes execute_count", 0,
+                         NRTXNGLOBAL(execute_count));
+  tlib_pass_if_int_equal("off: the refused begin zeroes curl_ignore_setopt", 0,
+                         NRTXNGLOBAL(curl_ignore_setopt));
+  request_end();
 
   /*
    * newrelic_start_transaction() comes first in each pair: once

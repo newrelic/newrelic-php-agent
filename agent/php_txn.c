@@ -903,6 +903,41 @@ void nr_php_txn_populate_app_info_identity(nr_app_info_t* info,
   info->trace_observer_port = NRINI(trace_observer_port);
 }
 
+/*
+ * Joins the trace of the caller that the request headers in $_SERVER name:
+ * the distributed tracing payload, or with distributed tracing off, the CAT
+ * headers.
+ */
+static void nr_php_txn_accept_inbound_trace(nrtxn_t* txn) {
+  if (txn->options.distributed_tracing_enabled) {
+    char* nr_payload = nr_php_get_request_header("HTTP_NEWRELIC");
+    char* traceparent = nr_php_get_request_header("HTTP_TRACEPARENT");
+    char* tracestate = nr_php_get_request_header("HTTP_TRACESTATE");
+
+    nr_hashmap_t* header_map = nr_header_create_distributed_trace_map(
+        nr_payload, traceparent, tracestate);
+    nr_php_api_accept_distributed_trace_payload_httpsafe(txn, header_map,
+                                                         "HTTP");
+
+    nr_hashmap_destroy(&header_map);
+    nr_free(nr_payload);
+    nr_free(traceparent);
+    nr_free(tracestate);
+  } else if (txn->options.cross_process_enabled) {
+    char* x_newrelic_id = NULL;
+    char* x_newrelic_transaction = NULL;
+
+    x_newrelic_id = nr_php_get_request_header("HTTP_X_NEWRELIC_ID");
+    x_newrelic_transaction
+        = nr_php_get_request_header("HTTP_X_NEWRELIC_TRANSACTION");
+
+    (void)nr_header_set_cat_txn(txn, x_newrelic_id, x_newrelic_transaction);
+
+    nr_free(x_newrelic_id);
+    nr_free(x_newrelic_transaction);
+  }
+}
+
 nr_status_t nr_php_txn_begin(const char* appnames,
                              const char* license TSRMLS_DC) {
   nrtxnopt_t opts;
@@ -916,6 +951,12 @@ nr_status_t nr_php_txn_begin(const char* appnames,
   if ((0 == NR_PHP_PROCESS_GLOBALS(enabled)) || (0 == NRINI(enabled))) {
     return NR_FAILURE;
   }
+
+  /*
+   * Transaction globals must be zeroed out, whether the transaction can be
+   * started or not.
+   */
+  memset(&NRPRG(txn_globals), 0, sizeof(NRPRG(txn_globals)));
 
 #ifdef ZTS
   /*
@@ -933,12 +974,6 @@ nr_status_t nr_php_txn_begin(const char* appnames,
     return NR_FAILURE;
   }
 #endif
-
-  /*
-   * Transaction globals must be zeroed out, whether the transaction can be
-   * started or not.
-   */
-  memset(&NRPRG(txn_globals), 0, sizeof(NRPRG(txn_globals)));
 
 #if ZEND_MODULE_API_NO < ZEND_7_4_X_API_NO
   /* For PHP 7.4+ user instrumentation is reset at rshutdown. */
@@ -1110,8 +1145,9 @@ nr_status_t nr_php_txn_begin(const char* appnames,
    * A FrankenPHP worker thread outside a worker request records no HTTP
    * request. This has to come after the queue start is taken from
    * X-Request-Start above, which it drops, and before the auto-RUM check
-   * below, which reads the background status. Its $_SERVER still holds the
-   * last request's inbound headers, which it mustn't take.
+   * below, which reads the background status. After a request its $_SERVER
+   * still holds the last request's inbound headers, which it mustn't take.
+   * The bootstrap is covered too, and has no inbound headers to take.
    */
   if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
     nr_php_frankenphp_txn_starting(NRPRG(txn));
@@ -1161,38 +1197,13 @@ nr_status_t nr_php_txn_begin(const char* appnames,
                                   nr_php_header_output_handler TSRMLS_CC);
   }
 
-  if (!inherits_request_headers) {
-    /*
-     * The transaction starts its own trace. Its settings are left alone, so
-     * its outbound calls and spans are recorded as usual.
-     */
-  } else if (NRPRG(txn)->options.distributed_tracing_enabled) {
-    char* nr_payload = nr_php_get_request_header("HTTP_NEWRELIC" TSRMLS_CC);
-    char* traceparent = nr_php_get_request_header("HTTP_TRACEPARENT" TSRMLS_CC);
-    char* tracestate = nr_php_get_request_header("HTTP_TRACESTATE" TSRMLS_CC);
-
-    nr_hashmap_t* header_map = nr_header_create_distributed_trace_map(
-        nr_payload, traceparent, tracestate);
-    nr_php_api_accept_distributed_trace_payload_httpsafe(NRPRG(txn), header_map,
-                                                         "HTTP");
-
-    nr_hashmap_destroy(&header_map);
-    nr_free(nr_payload);
-    nr_free(traceparent);
-    nr_free(tracestate);
-  } else if (NRPRG(txn)->options.cross_process_enabled) {
-    char* x_newrelic_id = NULL;
-    char* x_newrelic_transaction = NULL;
-
-    x_newrelic_id = nr_php_get_request_header("HTTP_X_NEWRELIC_ID" TSRMLS_CC);
-    x_newrelic_transaction
-        = nr_php_get_request_header("HTTP_X_NEWRELIC_TRANSACTION" TSRMLS_CC);
-
-    (void)nr_header_set_cat_txn(NRPRG(txn), x_newrelic_id,
-                                x_newrelic_transaction);
-
-    nr_free(x_newrelic_id);
-    nr_free(x_newrelic_transaction);
+  /*
+   * A transaction that doesn't inherit the request headers starts its own
+   * trace. Its settings are left alone, so its outbound calls and spans are
+   * recorded as usual.
+   */
+  if (inherits_request_headers) {
+    nr_php_txn_accept_inbound_trace(NRPRG(txn));
   }
 
   if (NRPRG(txn)->options.synthetics_enabled) {

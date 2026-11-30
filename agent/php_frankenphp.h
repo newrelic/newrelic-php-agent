@@ -67,9 +67,11 @@ extern void nr_php_frankenphp_txn_starting(nrtxn_t* txn);
  * Purpose : Tell nr_php_txn_begin whether the transaction it is beginning may
  *           take the inbound distributed tracing and CAT headers in $_SERVER,
  *           and install the output handler that answers CAT. On a worker
- *           thread outside a worker request $_SERVER still holds the last
- *           request's, and a transaction that took them would join that
- *           request's trace as a second child of its caller.
+ *           thread after a request $_SERVER still holds the last request's,
+ *           and a transaction that took them would join that request's trace
+ *           as a second child of its caller. The bootstrap, the other
+ *           transaction begun outside a worker request, is covered too, and
+ *           has no inbound headers to take.
  *           nr_php_frankenphp_txn_starting turns off Synthetics for such a
  *           transaction itself.
  *
