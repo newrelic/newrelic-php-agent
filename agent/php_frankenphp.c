@@ -653,12 +653,25 @@ void nr_php_frankenphp_txn_starting(nrtxn_t* txn) {
                                "FrankenPHP worker, outside a worker request");
 
   // The transaction keeps the rest of the data that the superglobals hold.
-  // After a request they still hold that request's, as FrankenPHP documents,
+  // After a request they still hold that request's, as FrankenPHP documents
+  // (https://github.com/php/frankenphp/blob/v1.11.2/docs/worker.md#L177),
   // and so is X-Request-Start: a queue time would measure the request, not
   // this transaction. Being a background job drops the queue metric, but the
   // browser agent's footer and the CAT response header read the queue start
   // whatever the transaction's type.
   txn->status.http_x_start = 0;
+
+  // So is its Synthetics header, and taking it would make a second Synthetics
+  // transaction for one client request. The setting is the transaction's own,
+  // and only otherwise adds outbound Synthetics headers, which a transaction
+  // that isn't a Synthetics one doesn't send. The distributed tracing and CAT
+  // headers are skipped in nr_php_txn_begin instead, because their settings
+  // also govern outbound calls and spans.
+  txn->options.synthetics_enabled = 0;
+}
+
+bool nr_php_frankenphp_txn_inherits_request_headers(void) {
+  return !nr_php_frankenphp_outside_worker_request();
 }
 
 bool nr_php_frankenphp_txn_begin_refused(void) {

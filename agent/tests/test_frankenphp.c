@@ -29,6 +29,7 @@ tlib_parallel_info_t parallel_info
 #if defined(ZTS) && ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO
 #include "nr_attributes.h"
 #include "nr_commands.h"
+#include "nr_distributed_trace.h"
 #include "nr_errors.h"
 #include "nr_txn.h"
 #include "php_agent.h"
@@ -38,6 +39,7 @@ tlib_parallel_info_t parallel_info
 #include "php_user_instrument.h"
 #include "util_buffer.h"
 #include "util_memory.h"
+#include "util_obfuscate.h"
 #include "util_object.h"
 #include "util_string_pool.h"
 #include "util_strings.h"
@@ -103,6 +105,14 @@ typedef struct {
    * it has when it pulled the scan that seed_composer_scan() left, or NULL.
    */
   char* composer_package_version;
+  /* The distributed trace's trace ID, and whether it took an inbound one. */
+  char* trace_id;
+  bool dt_inbound;
+  /* Whether it is a Synthetics transaction. */
+  bool synthetics;
+  /* The decoded inbound X-NewRelic-ID, and the caller's guid, or NULL. */
+  char* cat_client_cross_process_id;
+  char* cat_inbound_guid;
 } captured_txn_t;
 
 #define FRANKENPHP_METRIC_PREFIX "Supportability/PHP/FrankenPHP/"
@@ -243,6 +253,18 @@ static nr_status_t capture_txndata_tx(const nrtxn_t* txn) {
       c->composer_package_version
           = (NULL == package) ? NULL : nr_strdup(package->package_version);
     }
+    c->trace_id
+        = nr_strdup(nr_distributed_trace_get_trace_id(txn->distributed_trace));
+    c->dt_inbound = nr_distributed_trace_inbound_is_set(txn->distributed_trace);
+    c->synthetics = (NULL != txn->synthetics);
+    /* nr_strdup() would make NULL "". */
+    c->cat_client_cross_process_id
+        = (NULL == txn->cat.client_cross_process_id)
+              ? NULL
+              : nr_strdup(txn->cat.client_cross_process_id);
+    c->cat_inbound_guid = (NULL == txn->cat.inbound_guid)
+                              ? NULL
+                              : nr_strdup(txn->cat.inbound_guid);
     nro_delete(attrs);
     nro_delete(agent_attrs);
   }
@@ -267,6 +289,9 @@ static void capture_reset(void) {
     nr_free(captured[i].frankenphp_metrics);
     nr_free(captured[i].frankenphp_metric_counts);
     nr_free(captured[i].composer_package_version);
+    nr_free(captured[i].trace_id);
+    nr_free(captured[i].cat_client_cross_process_id);
+    nr_free(captured[i].cat_inbound_guid);
   }
   nr_memset(captured, 0, sizeof(captured));
   captured_count = 0;
@@ -389,6 +414,11 @@ static struct {
    * handler, after the agent's wrapper ran.
    */
   const char* code_before_call;
+  /*
+   * Whether FAKE_CALL_WITH_REQUEST_DATA also gives the request inbound
+   * distributed tracing, CAT and Synthetics headers.
+   */
+  bool inbound_headers;
 } fake;
 
 static void fake_reset(fake_mode_t mode) {
@@ -413,6 +443,44 @@ static void fake_observe(fake_observation_t* observation) {
 static void fake_start_web_request(void) {
   php_register_variable("REQUEST_METHOD", "GET",
                         &PG(http_globals)[TRACK_VARS_SERVER]);
+}
+
+/*
+ * The encoding key and a trusted account in the connect reply that tlib_php.c
+ * gives the app, which the agent decodes and checks inbound CAT and
+ * Synthetics headers with.
+ */
+#define INBOUND_ENCODING_KEY "d67afc830dab717fd163bfcb0b8b88423e9a1a3b"
+#define INBOUND_TRUSTED_ACCOUNT "204549"
+
+#define INBOUND_TRACE_ID "74be672b84ddc4e4b28be285632bbc0a"
+#define INBOUND_TRACEPARENT "00-" INBOUND_TRACE_ID "-27ddd2d8890283b4-01"
+#define INBOUND_CAT_ID INBOUND_TRUSTED_ACCOUNT "#1234"
+#define INBOUND_CAT_GUID "0123456789ABCDEF"
+
+/* Registers the server variable with the value encoded as an inbound header. */
+static void fake_register_encoded_header(const char* name, const char* value) {
+  char* encoded = nr_obfuscate(value, INBOUND_ENCODING_KEY, 0);
+
+  php_register_variable(name, encoded, &PG(http_globals)[TRACK_VARS_SERVER]);
+  nr_free(encoded);
+}
+
+/*
+ * Gives the request a W3C traceparent, CAT's X-NewRelic-ID and
+ * X-NewRelic-Transaction, and a Synthetics header, each of which a
+ * transaction begun while the request is in progress accepts.
+ */
+static void fake_register_inbound_headers(void) {
+  php_register_variable("HTTP_TRACEPARENT", INBOUND_TRACEPARENT,
+                        &PG(http_globals)[TRACK_VARS_SERVER]);
+  fake_register_encoded_header("HTTP_X_NEWRELIC_ID", INBOUND_CAT_ID);
+  fake_register_encoded_header("HTTP_X_NEWRELIC_TRANSACTION",
+                               "[\"" INBOUND_CAT_GUID
+                               "\",false,\"FEDCBA9876543210\",\"12345678\"]");
+  fake_register_encoded_header("HTTP_X_NEWRELIC_SYNTHETICS",
+                               "[1," INBOUND_TRUSTED_ACCOUNT
+                               ",\"resource\",\"job\",\"monitor\"]");
 }
 
 /*
@@ -444,6 +512,10 @@ static void fake_register_request_data(void) {
   add_assoc_string(&request, "id", id);
   zend_hash_str_update(&EG(symbol_table), ZEND_STRL("_REQUEST"), &request);
   nr_free(id);
+
+  if (fake.inbound_headers) {
+    fake_register_inbound_headers();
+  }
 }
 
 /*
@@ -2993,6 +3065,131 @@ static void test_txn_after_counter_exit_keeps_request_data(void) {
   engine_destroy();
 }
 
+/* CAT reads its inbound headers only with distributed tracing off. */
+#define CAT_INI                              \
+  "newrelic.distributed_tracing_enabled=0\n" \
+  "newrelic.cross_application_tracer.enabled=1\n"
+
+/*
+ * Passes if the capture took the inbound headers that the fake gives a
+ * request: the traceparent's trace ID with distributed tracing on, CAT's
+ * caller with it off, and Synthetics either way.
+ */
+static void pass_if_took_inbound_headers(const char* label,
+                                         const captured_txn_t* c,
+                                         bool cat) {
+  char msg[160];
+
+  if (cat) {
+    snprintf(msg, sizeof(msg), "%s: the CAT caller's id", label);
+    tlib_pass_if_str_equal(msg, INBOUND_CAT_ID, c->cat_client_cross_process_id);
+    snprintf(msg, sizeof(msg), "%s: the CAT caller's guid", label);
+    tlib_pass_if_str_equal(msg, INBOUND_CAT_GUID, c->cat_inbound_guid);
+  } else {
+    snprintf(msg, sizeof(msg), "%s: the traceparent's trace ID", label);
+    tlib_pass_if_str_equal(msg, INBOUND_TRACE_ID, c->trace_id);
+    snprintf(msg, sizeof(msg), "%s: an inbound DT parent", label);
+    tlib_pass_if_true(msg, c->dt_inbound, "dt_inbound=%d", c->dt_inbound);
+  }
+  snprintf(msg, sizeof(msg), "%s: Synthetics", label);
+  tlib_pass_if_true(msg, c->synthetics, "synthetics=%d", c->synthetics);
+}
+
+/* Passes if the capture took none of the inbound headers. */
+static void pass_if_took_no_inbound_headers(const char* label,
+                                            const captured_txn_t* c,
+                                            bool cat) {
+  char msg[160];
+
+  if (cat) {
+    snprintf(msg, sizeof(msg), "%s: no CAT caller's id", label);
+    tlib_pass_if_null(msg, c->cat_client_cross_process_id);
+    snprintf(msg, sizeof(msg), "%s: no CAT caller's guid", label);
+    tlib_pass_if_null(msg, c->cat_inbound_guid);
+  } else {
+    snprintf(msg, sizeof(msg), "%s: its own trace ID", label);
+    tlib_pass_if_true(msg, 0 != nr_strcmp(INBOUND_TRACE_ID, c->trace_id),
+                      "trace_id=%s", NRSAFESTR(c->trace_id));
+    snprintf(msg, sizeof(msg), "%s: no inbound DT parent", label);
+    tlib_pass_if_false(msg, c->dt_inbound, "dt_inbound=%d", c->dt_inbound);
+  }
+  snprintf(msg, sizeof(msg), "%s: not Synthetics", label);
+  tlib_pass_if_false(msg, c->synthetics, "synthetics=%d", c->synthetics);
+}
+
+/*
+ * Runs one worker request with inbound headers, then begins a transaction
+ * with the given code once the call has returned, and checks both. Captured:
+ * [0] bootstrap, [1] the worker request, [2] the transaction begun after it.
+ *
+ * FrankenPHP flushes the request's output buffers when the call returns, so
+ * the script does too, and the CAT response header's output handler, which
+ * the worker request installed, is gone before the transaction begins.
+ */
+static void run_txn_after_request_with_inbound_headers(const char* label,
+                                                       const char* extra_ini,
+                                                       bool cat,
+                                                       const char* begin) {
+  char msg[160];
+  char* code = nr_formatf(
+      "$cb = function () { $GLOBALS['inside'] = ob_list_handlers(); };"
+      "frankenphp_handle_request($cb);"
+      "while (ob_get_level() > 0) { ob_end_flush(); }"
+      "%s;"
+      "$after = ob_list_handlers();",
+      begin);
+
+  engine_create(extra_ini);
+  request_start_web_as(RUN_WORKER_BOOTSTRAP, FAKE_CALL_WITH_REQUEST_DATA);
+  fake.inbound_headers = true;
+  tlib_php_request_eval(code);
+  nr_free(code);
+
+  if (cat) {
+    snprintf(msg, sizeof(msg),
+             "%s: the worker request has the CAT response header handler",
+             label);
+    pass_if_php_bool(msg, true, "in_array('New Relic header', $inside, true)");
+    snprintf(msg, sizeof(msg),
+             "%s: the transaction after it has no CAT response header handler",
+             label);
+    pass_if_php_bool(msg, false, "in_array('New Relic header', $after, true)");
+  }
+  request_end();
+
+  snprintf(msg, sizeof(msg), "%s: 3 transactions", label);
+  tlib_pass_if_size_t_equal(msg, 3, captured_count);
+  snprintf(msg, sizeof(msg), "%s, the worker request", label);
+  pass_if_took_inbound_headers(msg, &captured[1], cat);
+  snprintf(msg, sizeof(msg), "%s, the transaction after it", label);
+  pass_if_took_no_inbound_headers(msg, &captured[2], cat);
+
+  engine_destroy();
+}
+
+/*
+ * A transaction begun after a call has returned doesn't take the inbound
+ * headers that the superglobals still hold from the worker request: it
+ * doesn't join the request's distributed trace or CAT trip as a second child
+ * of the caller, and it isn't a second Synthetics transaction for the one
+ * client request. The worker request's own transaction, begun inside the
+ * call, takes them, as the control.
+ */
+static void test_txn_after_request_takes_no_inbound_headers(void) {
+  run_txn_after_request_with_inbound_headers(
+      "start_transaction, DT", "", false,
+      "newrelic_start_transaction(ini_get('newrelic.appname'))");
+  run_txn_after_request_with_inbound_headers(
+      "set_appname, DT", "", false,
+      "newrelic_set_appname(ini_get('newrelic.appname'))");
+  run_txn_after_request_with_inbound_headers(
+      "start_transaction, CAT", CAT_INI, true,
+      "newrelic_start_transaction(ini_get('newrelic.appname'))");
+  run_txn_after_request_with_inbound_headers(
+      "set_appname, CAT", CAT_INI, true,
+      "newrelic_set_appname(ini_get('newrelic.appname'))");
+}
+
 /* {{{ The setting, the version check and the gate's metrics */
 
 #define VERSION_METRIC_1_13_1 NR_PHP_FRANKENPHP_METRIC_VERSION_PREFIX "1.13.1"
@@ -4574,6 +4771,7 @@ void test_main(void* p NRUNUSED) {
   test_requests_started_on_canary_thread();
   test_requests_started_without_open_txn();
   test_txn_after_counter_exit_keeps_request_data();
+  test_txn_after_request_takes_no_inbound_headers();
   test_version_metric();
   test_outcome_metrics();
   test_setting_off();

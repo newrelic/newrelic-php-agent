@@ -53,14 +53,30 @@ extern bool nr_php_frankenphp_requests_started(void);
 /*
  * Purpose : Mark a transaction that nr_php_txn_begin is beginning on a
  *           worker thread outside a worker request, in the bootstrap or after
- *           a request, as a background job, and drop the queue start it took
- *           from X-Request-Start, which belongs to the last request.
+ *           a request, as a background job, drop the queue start it took
+ *           from X-Request-Start, which belongs to the last request, and turn
+ *           off Synthetics for it, whose header belongs to that request too.
  *           nr_php_txn_begin calls this on FrankenPHP before it decides
  *           whether to install the auto-RUM output handler.
  *
  * Params  : 1. The transaction being begun.
  */
 extern void nr_php_frankenphp_txn_starting(nrtxn_t* txn);
+
+/*
+ * Purpose : Tell nr_php_txn_begin whether the transaction it is beginning may
+ *           take the inbound distributed tracing and CAT headers in $_SERVER,
+ *           and install the output handler that answers CAT. On a worker
+ *           thread outside a worker request $_SERVER still holds the last
+ *           request's, and a transaction that took them would join that
+ *           request's trace as a second child of its caller.
+ *           nr_php_frankenphp_txn_starting turns off Synthetics for such a
+ *           transaction itself.
+ *
+ * Returns : False on a worker thread outside a worker request, true
+ *           otherwise.
+ */
+extern bool nr_php_frankenphp_txn_inherits_request_headers(void);
 
 /*
  * Purpose : Tell nr_php_txn_begin whether it must refuse to begin a

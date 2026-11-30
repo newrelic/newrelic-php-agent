@@ -911,6 +911,7 @@ nr_status_t nr_php_txn_begin(const char* appnames,
   nr_attribute_config_t* attribute_config;
   nr_app_info_t info;
   bool is_cli = (0 != NR_PHP_PROCESS_GLOBALS(cli));
+  bool inherits_request_headers = true;
 
   if ((0 == NR_PHP_PROCESS_GLOBALS(enabled)) || (0 == NRINI(enabled))) {
     return NR_FAILURE;
@@ -1109,10 +1110,12 @@ nr_status_t nr_php_txn_begin(const char* appnames,
    * A FrankenPHP worker thread outside a worker request records no HTTP
    * request. This has to come after the queue start is taken from
    * X-Request-Start above, which it drops, and before the auto-RUM check
-   * below, which reads the background status.
+   * below, which reads the background status. Its $_SERVER still holds the
+   * last request's inbound headers, which it mustn't take.
    */
   if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
     nr_php_frankenphp_txn_starting(NRPRG(txn));
+    inherits_request_headers = nr_php_frankenphp_txn_inherits_request_headers();
   }
 #endif
 
@@ -1151,13 +1154,19 @@ nr_status_t nr_php_txn_begin(const char* appnames,
     nr_php_output_install_handler("New Relic auto-RUM",
                                   nr_php_rum_output_handler TSRMLS_CC);
   }
-  if ((NR_STATUS_CROSS_PROCESS_START == NRTXN(status.cross_process))
+  if (inherits_request_headers
+      && (NR_STATUS_CROSS_PROCESS_START == NRTXN(status.cross_process))
       && nr_php_has_request_header("HTTP_X_NEWRELIC_ID" TSRMLS_CC)) {
     nr_php_output_install_handler("New Relic header",
                                   nr_php_header_output_handler TSRMLS_CC);
   }
 
-  if (NRPRG(txn)->options.distributed_tracing_enabled) {
+  if (!inherits_request_headers) {
+    /*
+     * The transaction starts its own trace. Its settings are left alone, so
+     * its outbound calls and spans are recorded as usual.
+     */
+  } else if (NRPRG(txn)->options.distributed_tracing_enabled) {
     char* nr_payload = nr_php_get_request_header("HTTP_NEWRELIC" TSRMLS_CC);
     char* traceparent = nr_php_get_request_header("HTTP_TRACEPARENT" TSRMLS_CC);
     char* tracestate = nr_php_get_request_header("HTTP_TRACESTATE" TSRMLS_CC);
