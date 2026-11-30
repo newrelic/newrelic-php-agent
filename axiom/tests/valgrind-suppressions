@@ -586,13 +586,6 @@
 }
 
 {
-  <pcre_compile2 invocation of apachectl and httpd>
-  Memcheck:Leak
-  ...
-  fun:pcre_compile2
-}
-
-{
   <Addr1 macosx libc sse giant reads>
   Memcheck:Addr1
   fun:memmove$VARIANT$sse42
