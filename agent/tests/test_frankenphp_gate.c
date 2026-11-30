@@ -28,6 +28,7 @@ tlib_parallel_info_t parallel_info
 #include "util_strings.h"
 #include "util_text.h"
 
+#include <errno.h>
 #include <pthread.h>
 
 /*
@@ -246,59 +247,178 @@ static void test_log_once(void) {
 
 static pthread_barrier_t log_once_race_barrier;
 static int log_once_race_winners;
+static int log_once_race_exited;
 
-/* Waits for every other racer, then asks to log the line. */
+/*
+ * What the racers of a round wait for before they race: the round releases
+ * them once it has tried to start all of them, and says whether they race,
+ * which they do only if all of them started. The barrier that lines them up
+ * is set up only then, for a count that is reached.
+ */
+static struct {
+  pthread_mutex_t mutex;
+  pthread_cond_t cond;
+  bool released;
+  bool race;
+} log_once_race_start
+    = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, false, false};
+
+/*
+ * Waits for the round to release it, then for every other racer, then asks to
+ * log the line.
+ */
 static void* log_once_racer(void* arg NRUNUSED) {
-  pthread_barrier_wait(&log_once_race_barrier);
-  if (nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE)) {
-    __atomic_fetch_add(&log_once_race_winners, 1, __ATOMIC_RELAXED);
+  bool race;
+
+  pthread_mutex_lock(&log_once_race_start.mutex);
+  while (!log_once_race_start.released) {
+    pthread_cond_wait(&log_once_race_start.cond, &log_once_race_start.mutex);
   }
+  race = log_once_race_start.race;
+  pthread_mutex_unlock(&log_once_race_start.mutex);
+
+  if (race) {
+    pthread_barrier_wait(&log_once_race_barrier);
+    if (nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE)) {
+      __atomic_fetch_add(&log_once_race_winners, 1, __ATOMIC_RELAXED);
+    }
+  }
+  __atomic_fetch_add(&log_once_race_exited, 1, __ATOMIC_RELAXED);
   return NULL;
+}
+
+typedef int (*race_thread_create_t)(pthread_t*,
+                                    const pthread_attr_t*,
+                                    void* (*)(void*),
+                                    void*);
+
+/*
+ * Runs one round, and returns how many racers started. When one can't be
+ * started, it starts no more, and releases those that did without a race:
+ * the barrier would wait for the missing one forever. Only the racers that
+ * started are joined.
+ */
+static int log_once_race_round(race_thread_create_t create) {
+  pthread_t threads[LOG_ONCE_RACE_THREADS];
+  int threads_started = 0;
+  bool race;
+  int i;
+
+  log_once_race_winners = 0;
+  log_once_race_exited = 0;
+  log_once_race_start.released = false;
+  log_once_race_start.race = false;
+
+  for (i = 0; i < LOG_ONCE_RACE_THREADS; i++) {
+    if (0 != create(&threads[i], NULL, log_once_racer, NULL)) {
+      break;
+    }
+    threads_started += 1;
+  }
+
+  race = (LOG_ONCE_RACE_THREADS == threads_started);
+  if (race) {
+    pthread_barrier_init(&log_once_race_barrier, NULL, LOG_ONCE_RACE_THREADS);
+  }
+
+  pthread_mutex_lock(&log_once_race_start.mutex);
+  log_once_race_start.race = race;
+  log_once_race_start.released = true;
+  pthread_cond_broadcast(&log_once_race_start.cond);
+  pthread_mutex_unlock(&log_once_race_start.mutex);
+
+  for (i = 0; i < threads_started; i++) {
+    pthread_join(threads[i], NULL);
+  }
+  if (race) {
+    pthread_barrier_destroy(&log_once_race_barrier);
+  }
+
+  return threads_started;
 }
 
 /*
  * Every FrankenPHP thread asks the log-once flags, so several can ask for the
  * same line at once. In each round the threads are released together, and
  * exactly one of them may log the line. Each round starts with the flags
- * cleared, as after a server reload.
+ * cleared, as after a server reload. A round whose racers can't all be
+ * started fails the test and ends it, without a race.
  */
 static void test_log_once_across_threads(void) {
   int rounds_with_one_winner = 0;
-  int threads_started = 0;
   int round;
 
   nr_php_global_init();
 
   for (round = 0; round < LOG_ONCE_RACE_ROUNDS; round++) {
-    pthread_t threads[LOG_ONCE_RACE_THREADS];
-    int i;
+    int threads_started;
 
     nr_php_frankenphp_set_process_info("frankenphp", "v1.13.1");
-    log_once_race_winners = 0;
-    pthread_barrier_init(&log_once_race_barrier, NULL, LOG_ONCE_RACE_THREADS);
-
-    for (i = 0; i < LOG_ONCE_RACE_THREADS; i++) {
-      if (0 == pthread_create(&threads[i], NULL, log_once_racer, NULL)) {
-        threads_started += 1;
-      }
+    threads_started = log_once_race_round(pthread_create);
+    if (LOG_ONCE_RACE_THREADS != threads_started) {
+      tlib_pass_if_int_equal("log_once race: every thread started",
+                             LOG_ONCE_RACE_THREADS, threads_started);
+      nr_php_global_destroy();
+      return;
     }
-    for (i = 0; i < LOG_ONCE_RACE_THREADS; i++) {
-      pthread_join(threads[i], NULL);
-    }
-    pthread_barrier_destroy(&log_once_race_barrier);
 
     if (1 == log_once_race_winners) {
       rounds_with_one_winner += 1;
     }
   }
 
-  tlib_pass_if_int_equal("log_once race: every thread started",
-                         LOG_ONCE_RACE_THREADS * LOG_ONCE_RACE_ROUNDS,
-                         threads_started);
+  tlib_pass_if_int_equal("log_once race: every round ran", LOG_ONCE_RACE_ROUNDS,
+                         round);
   tlib_pass_if_int_equal("log_once race: one winner in every round",
                          LOG_ONCE_RACE_ROUNDS, rounds_with_one_winner);
   tlib_pass_if_bool_equal(
       "log_once race: logged for this thread too", false,
+      nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE));
+
+  nr_php_global_destroy();
+}
+
+/* The racer that a round fails to create, counting from 1. */
+#define LOG_ONCE_RACE_FAILED_CREATE 3
+
+static int log_once_race_creates;
+
+/* pthread_create, except that it fails on one call, as when out of threads. */
+static int create_failing_once(pthread_t* thread,
+                               const pthread_attr_t* attr,
+                               void* (*start)(void*),
+                               void* arg) {
+  log_once_race_creates += 1;
+  if (LOG_ONCE_RACE_FAILED_CREATE == log_once_race_creates) {
+    return EAGAIN;
+  }
+  return pthread_create(thread, attr, start, arg);
+}
+
+/*
+ * A round in which a racer can't be started stops creating racers, and
+ * releases the ones that started without letting them race, so that none of
+ * them waits for one that never comes. Only they are joined. Nothing is
+ * logged, so this thread may still log the line.
+ */
+static void test_log_once_race_round_without_every_thread(void) {
+  int threads_started;
+
+  nr_php_global_init();
+  nr_php_frankenphp_set_process_info("frankenphp", "v1.13.1");
+  log_once_race_creates = 0;
+
+  threads_started = log_once_race_round(create_failing_once);
+
+  tlib_pass_if_int_equal("short round: the racers before the failure started",
+                         LOG_ONCE_RACE_FAILED_CREATE - 1, threads_started);
+  tlib_pass_if_int_equal("short round: no racer after the failure",
+                         LOG_ONCE_RACE_FAILED_CREATE, log_once_race_creates);
+  tlib_pass_if_int_equal("short round: every racer that started ended",
+                         threads_started, log_once_race_exited);
+  tlib_pass_if_int_equal("short round: no race", 0, log_once_race_winners);
+  tlib_pass_if_bool_equal(
+      "short round: not logged", true,
       nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE));
 
   nr_php_global_destroy();
@@ -396,6 +516,7 @@ static void test_thread_state_is_per_thread(void) {
   second_thread_t second;
   thread_state_t first;
   pthread_t thread;
+  int created;
 
   nr_memset(&second, 0, sizeof(second));
   tlib_php_engine_create(ENGINE_TEST_INI);
@@ -409,9 +530,15 @@ static void test_thread_state_is_per_thread(void) {
                        NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE);
 
   nr_php_frankenphp_set_process_info("frankenphp", "v1.13.1");
-  tlib_pass_if_int_equal(
-      "second thread: started", 0,
-      pthread_create(&thread, NULL, second_thread_main, &second));
+  created = pthread_create(&thread, NULL, second_thread_main, &second);
+  tlib_pass_if_int_equal("second thread: started", 0, created);
+  if (0 != created) {
+    /* There is no thread to join, nor any state of its own to check. */
+    nr_php_frankenphp_txn_sent();
+    nr_php_frankenphp_gate_rshutdown();
+    tlib_php_engine_destroy();
+    return;
+  }
   pthread_join(thread, NULL);
 
   /* The thread-local initial state, not the first thread's. */
@@ -807,6 +934,7 @@ void test_main(void* p NRUNUSED) {
   test_process_info();
   test_log_once();
   test_log_once_across_threads();
+  test_log_once_race_round_without_every_thread();
   test_classify_run();
   test_mode_for();
   test_version_metric_name();
