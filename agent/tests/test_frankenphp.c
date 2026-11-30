@@ -4685,6 +4685,56 @@ static void test_canary_frozen_bootstrap_discarded(void) {
 }
 
 /*
+ * A thread that RINIT took for classic mode began a web transaction, so RINIT
+ * installed the auto-RUM output handler for it, and the confirmation doesn't
+ * remove it. HTML that the worker script's bootstrap outputs and flushes then
+ * gets the browser agent while the transaction is still a web one, and the
+ * footer freezes its name. The begin handler's confirmation discards it, as
+ * it does any frozen bootstrap of a missed thread, so no web transaction is
+ * sent for the bootstrap that the browser agent's timing points at: request 1
+ * is the only transaction, and carries the detected-late metric that the
+ * discard left pending.
+ */
+static void test_canary_bootstrap_html_with_browser_agent_discarded(void) {
+  engine_create("");
+  request_start_web_as(RUN_BOOTSTRAP_URI_NO_ENV, FAKE_CALL);
+  tlib_pass_if_true("canary HTML: a web transaction at RINIT",
+                    NULL != NRPRG(txn) && !NRTXN(status.background), "txn=%p",
+                    (void*)NRPRG(txn));
+
+  tlib_php_request_eval(
+      "echo '<html><head><title>boot</title></head><body>boot</body></html>';"
+      "ob_flush();");
+  tlib_pass_if_true("canary HTML: the header injected",
+                    NULL != NRPRG(txn) && NRTXN(status.rum_header), "txn=%p",
+                    (void*)NRPRG(txn));
+  tlib_pass_if_true("canary HTML: the footer injected",
+                    NULL != NRPRG(txn) && NRTXN(status.rum_footer), "txn=%p",
+                    (void*)NRPRG(txn));
+  tlib_pass_if_true("canary HTML: a web transaction with a frozen name",
+                    NULL != NRPRG(txn) && NRTXN(status.path_is_frozen)
+                        && !NRTXN(status.background),
+                    "txn=%p", (void*)NRPRG(txn));
+
+  tlib_php_request_eval(
+      "$cb = function () { return 1; };"
+      "frankenphp_handle_request($cb);");
+
+  tlib_pass_if_size_t_equal("canary HTML: nothing sent in call 1", 0,
+                            fake.after_call[0].captured);
+  tlib_pass_if_size_t_equal("canary HTML: request 1 only", 1, captured_count);
+  tlib_fail_if_str_equal("canary HTML: request 1 isn't the bootstrap",
+                         BOOTSTRAP_TXN_NAME, captured[0].name);
+  pass_if_carries("canary HTML: request 1's detectedLate", &captured[0],
+                  NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+
+  request_end();
+  tlib_pass_if_size_t_equal("canary HTML: nothing more at the end", 1,
+                            captured_count);
+  engine_destroy();
+}
+
+/*
  * The pending metrics are consumed only by a transaction that was sent. Here
  * the bootstrap's send fails, so request 1 carries them too, and its send
  * consumes them. If they were cleared when the bootstrap was about to be sent,
@@ -5131,6 +5181,7 @@ void test_main(void* p NRUNUSED) {
   test_canary_duration_with_loop_in_function();
   test_canary_stop_time_only_for_its_txn();
   test_canary_frozen_bootstrap_discarded();
+  test_canary_bootstrap_html_with_browser_agent_discarded();
   test_pending_flags_survive_failed_send();
   test_canary_bootstrap_uri_without_env();
   test_detected_late_whatever_rinit_saw();
