@@ -11,9 +11,9 @@
  * globals wrap their work in nr_php_global_init() and
  * nr_php_global_destroy().
  *
- * The test of the INI setting creates engines, and tlib runs MINIT and
- * MSHUTDOWN itself, which set up and tear down the process globals. It runs
- * after the others.
+ * The test of the INI setting and the test of the per-thread state create
+ * engines, and tlib runs MINIT and MSHUTDOWN itself, which set up and tear
+ * down the process globals. They run after the others.
  */
 #include "tlib_php.h"
 
@@ -27,6 +27,8 @@ tlib_parallel_info_t parallel_info
 #include "util_memory.h"
 #include "util_strings.h"
 #include "util_text.h"
+
+#include <pthread.h>
 
 /*
  * PHP 8.5 always loads OPcache, so every engine these tests create maps
@@ -225,6 +227,201 @@ static void test_log_once(void) {
       nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_WORKER_ENV_SET));
 
   nr_php_global_destroy();
+}
+
+/* How many threads race for a line, and how many times. */
+#define LOG_ONCE_RACE_THREADS 8
+#define LOG_ONCE_RACE_ROUNDS 50
+
+static pthread_barrier_t log_once_race_barrier;
+static int log_once_race_winners;
+
+/* Waits for every other racer, then asks to log the line. */
+static void* log_once_racer(void* arg NRUNUSED) {
+  pthread_barrier_wait(&log_once_race_barrier);
+  if (nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE)) {
+    __atomic_fetch_add(&log_once_race_winners, 1, __ATOMIC_RELAXED);
+  }
+  return NULL;
+}
+
+/*
+ * Every FrankenPHP thread asks the log-once flags, so several can ask for the
+ * same line at once. In each round the threads are released together, and
+ * exactly one of them may log the line. Each round starts with the flags
+ * cleared, as after a server reload.
+ */
+static void test_log_once_across_threads(void) {
+  int rounds_with_one_winner = 0;
+  int threads_started = 0;
+  int round;
+
+  nr_php_global_init();
+
+  for (round = 0; round < LOG_ONCE_RACE_ROUNDS; round++) {
+    pthread_t threads[LOG_ONCE_RACE_THREADS];
+    int i;
+
+    nr_php_frankenphp_set_process_info("frankenphp", "v1.13.1");
+    log_once_race_winners = 0;
+    pthread_barrier_init(&log_once_race_barrier, NULL, LOG_ONCE_RACE_THREADS);
+
+    for (i = 0; i < LOG_ONCE_RACE_THREADS; i++) {
+      if (0 == pthread_create(&threads[i], NULL, log_once_racer, NULL)) {
+        threads_started += 1;
+      }
+    }
+    for (i = 0; i < LOG_ONCE_RACE_THREADS; i++) {
+      pthread_join(threads[i], NULL);
+    }
+    pthread_barrier_destroy(&log_once_race_barrier);
+
+    if (1 == log_once_race_winners) {
+      rounds_with_one_winner += 1;
+    }
+  }
+
+  tlib_pass_if_int_equal("log_once race: every thread started",
+                         LOG_ONCE_RACE_THREADS * LOG_ONCE_RACE_ROUNDS,
+                         threads_started);
+  tlib_pass_if_int_equal("log_once race: one winner in every round",
+                         LOG_ONCE_RACE_ROUNDS, rounds_with_one_winner);
+  tlib_pass_if_bool_equal(
+      "log_once race: logged for this thread too", false,
+      nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_DETECTED_LATE));
+
+  nr_php_global_destroy();
+}
+
+typedef struct {
+  const char* label;
+  nr_php_frankenphp_thread_role_t role;
+  nr_php_frankenphp_mode_t mode;
+  nr_php_frankenphp_outcome_t outcome;
+  unsigned pending;
+} thread_state_t;
+
+/* Reads what the gate keeps about the current thread. */
+static void thread_state_read(thread_state_t* state, const char* label) {
+  state->label = label;
+  state->role = nr_php_frankenphp_thread_role();
+  state->mode = nr_php_frankenphp_thread_mode();
+  state->outcome = nr_php_frankenphp_thread_outcome();
+  state->pending = nr_php_frankenphp_thread_pending_metrics();
+}
+
+static void pass_if_thread_state(const thread_state_t* state,
+                                 nr_php_frankenphp_thread_role_t role,
+                                 nr_php_frankenphp_mode_t mode,
+                                 nr_php_frankenphp_outcome_t outcome,
+                                 unsigned pending) {
+  char msg[128];
+
+  snprintf(msg, sizeof(msg), "%s: role", state->label);
+  tlib_pass_if_int_equal(msg, role, state->role);
+  snprintf(msg, sizeof(msg), "%s: mode", state->label);
+  tlib_pass_if_int_equal(msg, mode, state->mode);
+  snprintf(msg, sizeof(msg), "%s: outcome", state->label);
+  tlib_pass_if_int_equal(msg, outcome, state->outcome);
+  snprintf(msg, sizeof(msg), "%s: pending", state->label);
+  tlib_pass_if_uint_equal(msg, pending, state->pending);
+}
+
+/* What the second thread saw of its own state, for the first to check. */
+typedef struct {
+  thread_state_t on_start;
+  thread_state_t confirmed;
+  thread_state_t sent;
+  thread_state_t after_rshutdown;
+} second_thread_t;
+
+/*
+ * A second FrankenPHP thread. Like FrankenPHP's own, it gets its own TSRM
+ * resources first, because the gate reads the setting from them. It is made
+ * a worker thread, sends a transaction and ends its script run. tlib's
+ * assertions aren't thread safe, so it only records what it saw.
+ */
+static void* second_thread_main(void* arg) {
+  second_thread_t* second = (second_thread_t*)arg;
+
+  ts_resource(0);
+
+  thread_state_read(&second->on_start, "second thread, on start");
+  nr_php_frankenphp_confirm_worker_thread();
+  thread_state_read(&second->confirmed, "second thread, confirmed");
+  nr_php_frankenphp_txn_sent();
+  thread_state_read(&second->sent, "second thread, after a send");
+  nr_php_frankenphp_gate_rshutdown();
+  thread_state_read(&second->after_rshutdown, "second thread, after RSHUTDOWN");
+
+  /*
+   * The thread's TSRM resources give it a copy of the working directory,
+   * which only the end of a request frees, and this thread runs none:
+   * https://github.com/php/php-src/blob/php-8.3.37/Zend/zend_virtual_cwd.c#L143-L150
+   * https://github.com/php/php-src/blob/php-8.3.37/Zend/zend_virtual_cwd.c#L242-L249
+   */
+  virtual_cwd_deactivate();
+  ts_free_thread();
+  return NULL;
+}
+
+/*
+ * What the gate keeps about a thread is the thread's own: a worker thread's
+ * role, mode, outcome and pending metrics don't show on another thread, and
+ * what another thread does to its own doesn't change them. Here the first
+ * thread is a worker thread on an unsupported version, and the second becomes
+ * one on a supported version after a server reload, then sends a transaction,
+ * which consumes its pending metric, and ends its script run.
+ *
+ * It creates an engine, so it runs with the test of the INI setting.
+ */
+static void test_thread_state_is_per_thread(void) {
+  second_thread_t second;
+  thread_state_t first;
+  pthread_t thread;
+
+  nr_memset(&second, 0, sizeof(second));
+  tlib_php_engine_create(ENGINE_TEST_INI);
+
+  nr_php_frankenphp_set_process_info("frankenphp", "v1.11.1");
+  nr_php_frankenphp_confirm_worker_thread();
+  thread_state_read(&first, "first thread, before the second runs");
+  pass_if_thread_state(&first, NR_PHP_FRANKENPHP_THREAD_WORKER,
+                       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED,
+                       NR_PHP_FRANKENPHP_OUTCOME_UNSUPPORTED,
+                       NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE);
+
+  nr_php_frankenphp_set_process_info("frankenphp", "v1.13.1");
+  tlib_pass_if_int_equal(
+      "second thread: started", 0,
+      pthread_create(&thread, NULL, second_thread_main, &second));
+  pthread_join(thread, NULL);
+
+  /* The thread-local initial state, not the first thread's. */
+  pass_if_thread_state(&second.on_start, NR_PHP_FRANKENPHP_THREAD_UNKNOWN,
+                       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED,
+                       NR_PHP_FRANKENPHP_OUTCOME_NONE, 0);
+  pass_if_thread_state(&second.confirmed, NR_PHP_FRANKENPHP_THREAD_WORKER,
+                       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED,
+                       NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED,
+                       NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE);
+  pass_if_thread_state(&second.sent, NR_PHP_FRANKENPHP_THREAD_WORKER,
+                       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED,
+                       NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED, 0);
+  pass_if_thread_state(&second.after_rshutdown,
+                       NR_PHP_FRANKENPHP_THREAD_UNKNOWN,
+                       NR_PHP_FRANKENPHP_MODE_INSTRUMENTED,
+                       NR_PHP_FRANKENPHP_OUTCOME_INSTRUMENTED, 0);
+
+  thread_state_read(&first, "first thread, after the second ran");
+  pass_if_thread_state(&first, NR_PHP_FRANKENPHP_THREAD_WORKER,
+                       NR_PHP_FRANKENPHP_MODE_UNSUPPORTED,
+                       NR_PHP_FRANKENPHP_OUTCOME_UNSUPPORTED,
+                       NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE);
+
+  nr_php_frankenphp_txn_sent();
+  nr_php_frankenphp_gate_rshutdown();
+  tlib_php_engine_destroy();
 }
 
 typedef struct {
@@ -592,11 +789,13 @@ void test_main(void* p NRUNUSED) {
   test_parse_version();
   test_process_info();
   test_log_once();
+  test_log_once_across_threads();
   test_classify_run();
   test_mode_for();
   test_version_metric_name();
 
-  /* Last: it creates engines. */
+  /* Last: they create engines. */
   test_ini_worker_mode();
+  test_thread_state_is_per_thread();
 #endif
 }
