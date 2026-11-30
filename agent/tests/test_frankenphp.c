@@ -2836,6 +2836,68 @@ static void test_failed_boot_after_set_appname(void) {
 }
 
 /*
+ * FrankenPHP shuts the bootstrap's request down inside the first call, after
+ * the agent's wrapper ended the bootstrap transaction and before the begin
+ * handler runs, and that runs user code: output buffer callbacks and session
+ * save handlers. A transaction that code begins is open when the begin handler
+ * runs. The begin handler sends it as the bootstrap and then begins the worker
+ * request's own transaction, instead of overwriting the open one, which
+ * nothing would send or free. Captured: [0] the bootstrap that the wrapper
+ * ended, [1] the transaction begun in the shutdown, [2] request 1.
+ */
+static void test_txn_begun_in_bootstrap_teardown_is_sent(void) {
+  static const struct {
+    const char* label;
+    const char* code;
+  } cases[] = {
+      {"start_transaction",
+       "$begun = newrelic_start_transaction(ini_get('newrelic.appname'));"},
+      {"set_appname",
+       "$begun = newrelic_set_appname(ini_get('newrelic.appname'));"},
+  };
+  size_t i;
+
+  for (i = 0; i < CASE_COUNT(cases); i++) {
+    char msg[160];
+
+    engine_create("");
+    request_start_web_as(RUN_WORKER_BOOTSTRAP, FAKE_CALL);
+    fake.code_before_call = cases[i].code;
+
+    tlib_php_request_eval(
+        "$cb = function () { return 1; };"
+        "frankenphp_handle_request($cb);");
+
+    snprintf(msg, sizeof(msg), "teardown, %s: a transaction began",
+             cases[i].label);
+    pass_if_php_bool(msg, true, "$begun");
+    snprintf(msg, sizeof(msg),
+             "teardown, %s: the bootstrap, the transaction and request 1",
+             cases[i].label);
+    tlib_pass_if_size_t_equal(msg, 3, captured_count);
+    if (3 == captured_count) {
+      snprintf(msg, sizeof(msg), "teardown, %s: the bootstrap", cases[i].label);
+      tlib_pass_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[0].name);
+      snprintf(msg, sizeof(msg), "teardown, %s: sent as the bootstrap",
+               cases[i].label);
+      tlib_pass_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[1].name);
+      snprintf(msg, sizeof(msg), "teardown, %s: a background job",
+               cases[i].label);
+      tlib_pass_if_true(msg, captured[1].background, "background=%d",
+                        captured[1].background);
+      snprintf(msg, sizeof(msg), "teardown, %s: request 1 is its own",
+               cases[i].label);
+      tlib_fail_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[2].name);
+      tlib_fail_if_str_equal(msg, OUTSIDE_HANDLE_REQUEST_TXN_NAME,
+                             captured[2].name);
+    }
+
+    request_end();
+    engine_destroy();
+  }
+}
+
+/*
  * tlib's default INI doesn't capture request parameters, which the tests of a
  * transaction's request data need.
  */
@@ -4766,6 +4828,7 @@ void test_main(void* p NRUNUSED) {
   test_frozen_background_bootstrap_not_marked_again();
   test_named_bootstrap_replacement_is_background();
   test_failed_boot_after_set_appname();
+  test_txn_begun_in_bootstrap_teardown_is_sent();
   test_outside_handle_request_txn_keeps_request_data();
   test_second_worker_lifetime();
   test_requests_started_on_canary_thread();

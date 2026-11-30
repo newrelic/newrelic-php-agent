@@ -398,6 +398,18 @@ static void nr_php_frankenphp_request_handler_fcall_begin(
     return;
   }
 
+  // FrankenPHP's bootstrap teardown runs user code (output buffer callbacks,
+  // session shutdown) inside the first call, after the wrapper ended the
+  // bootstrap transaction and before this handler:
+  // https://github.com/php/frankenphp/blob/v1.11.2/threadworker.go#L203-L210
+  // https://github.com/php/frankenphp/blob/v1.11.2/frankenphp.c#L381-L407
+  // A transaction that code began is sent as the bootstrap, not overwritten
+  // and leaked by the transaction that begins now.
+  if (NULL != NRPRG(txn)) {
+    nr_php_frankenphp_name_open_txn(false);
+    nr_php_frankenphp_txn_end_without_request_data(0);
+  }
+
   // start web transaction at the start of web request handling
   nr_php_txn_begin(0, 0);
 }
