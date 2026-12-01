@@ -34,6 +34,7 @@ OtherTransaction/Action/App\Exceptions\Handler@render
 /*EXPECT
 ok - exception rendered
 ok - middleware still wrapped
+ok - exception handler looked up only by the application
 */
 
 require_once __DIR__ . '/mock_worker_boot.php';
@@ -52,3 +53,6 @@ tap_equal('rendered', $response, 'exception rendered');
 
 /* The fallback looked the kernel up to wrap the middleware. */
 tap_equal(1, $app->resolveCount['Illuminate\Contracts\Http\Kernel'], 'middleware still wrapped');
+
+/* Only the mock kernel's catch block looked the handler up, not the agent. */
+tap_equal(1, $app->resolveCount['Illuminate\Contracts\Debug\ExceptionHandler'], 'exception handler looked up only by the application');
