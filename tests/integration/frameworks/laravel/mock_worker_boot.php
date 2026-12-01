@@ -11,6 +11,15 @@
  * outside a transaction.
  */
 
+namespace {
+    /*
+     * The mock Application lives in a path ending with
+     * illuminate/foundation/application.php, which is how the agent detects
+     * Laravel.
+     */
+    require_once __DIR__ . '/Illuminate/Foundation/Application.php';
+}
+
 namespace Illuminate\Http {
     class Request {
     }
@@ -46,72 +55,38 @@ namespace Illuminate\Routing {
     }
 }
 
-namespace Illuminate\Foundation {
-    class Application implements \ArrayAccess {
-        const VERSION = '11.0.0';
-
-        private $bindings = array();
-        protected $booted = false;
-        public $resolvedBeforeBoot = array();
-
-        public function __construct() {
-        }
-
-        public function boot() {
-            $this->booted = true;
-        }
-
-        public function isBooted() {
-            return $this->booted;
-        }
-
-        public function bind($key, $value) {
-            $this->bindings[$key] = $value;
-        }
-
-        public function offsetExists($key): bool {
-            return isset($this->bindings[$key]);
-        }
-
-        #[\ReturnTypeWillChange]
-        public function offsetGet($key) {
-            if (!$this->booted) {
-                $this->resolvedBeforeBoot[] = $key;
-            }
-            return $this->bindings[$key];
-        }
-
-        public function offsetSet($key, $value): void {
-            $this->bindings[$key] = $value;
-        }
-
-        public function offsetUnset($key): void {
-            unset($this->bindings[$key]);
-        }
-    }
-}
-
 namespace Illuminate\Foundation\Http {
     class Kernel {
         protected $app;
         protected $router;
         protected $middleware = array('App\Http\Middleware\MockMiddleware');
 
-        public function __construct($app, $router) {
+        public function __construct($app, $router, $middleware = 'App\Http\Middleware\MockMiddleware') {
             $this->app = $app;
             $this->router = $router;
+            $this->middleware = array($middleware);
         }
 
         public function handle($request, $action) {
-            /* A regular request boots the application from within handle(). */
-            if (!$this->app->isBooted()) {
+            /*
+             * A regular request boots the application from within handle().
+             * A test may give the kernel something that is not an application.
+             */
+            if ($this->app instanceof \Illuminate\Foundation\Application && !$this->app->isBooted()) {
                 $this->app->boot();
             }
 
             try {
-                $middleware = new \App\Http\Middleware\MockMiddleware;
-                $response = $middleware->handle($request, $action);
-                return $this->router->prepareResponse($request, $response);
+                /*
+                 * As in Laravel, the router prepares the response inside the
+                 * pipeline, so a middleware that returns early skips it.
+                 */
+                $terminal = function ($request) use ($action) {
+                    return $this->router->prepareResponse($request, $action($request));
+                };
+                $class = $this->middleware[0];
+                $middleware = new $class;
+                return $middleware->handle($request, $terminal);
             } catch (\Throwable $e) {
                 $handler = $this->app['Illuminate\Contracts\Debug\ExceptionHandler'];
                 $handler->report($e);
@@ -125,6 +100,12 @@ namespace App\Http\Middleware {
     class MockMiddleware {
         public function handle($request, $next) {
             return $next($request);
+        }
+    }
+
+    class ReturnsEarlyMiddleware {
+        public function handle($request, $next) {
+            return 'early';
         }
     }
 }
@@ -148,12 +129,13 @@ namespace {
     /*
      * Build the application and its HTTP kernel. A worker also boots the
      * application once, at worker boot; a regular request leaves booting to
-     * Kernel::handle().
+     * Kernel::handle(). $middleware is the class the kernel lists in its
+     * $middleware array, and the one handle() runs.
      */
-    function mock_kernel($routeName, $boot) {
+    function mock_kernel($routeName, $boot, $middleware = 'App\Http\Middleware\MockMiddleware') {
         $app = new Illuminate\Foundation\Application;
         $router = new Illuminate\Routing\Router($routeName);
-        $kernel = new Illuminate\Foundation\Http\Kernel($app, $router);
+        $kernel = new Illuminate\Foundation\Http\Kernel($app, $router, $middleware);
         $app->bind('Illuminate\Contracts\Http\Kernel', $kernel);
         $app->bind('Illuminate\Contracts\Debug\ExceptionHandler', new App\Exceptions\Handler);
         if ($boot) {
