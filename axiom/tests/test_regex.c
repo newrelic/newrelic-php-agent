@@ -406,6 +406,23 @@ static void test_regex_add_quoted_to_buffer(void) {
   nr_buffer_destroy(&buf);
 }
 
+static void test_regex_jit_compile(void) {
+  const char* pattern = "^[0-9]+$";
+  int err_code = 0;
+  nr_regex_t* regex;
+
+  regex = nr_regex_create(pattern, 0);
+
+  /*
+   * Test : Don't allow JIT compiled PCRE
+   */
+  err_code = pcre2_jit_compile(regex->code, PCRE2_JIT_COMPLETE);
+
+  tlib_pass_if_int_equal("jit not enabled", err_code,
+                         PCRE2_ERROR_JIT_BADOPTION);
+  nr_regex_destroy(&regex);
+}
+
 tlib_parallel_info_t parallel_info = {.suggested_nthreads = 2, .state_size = 0};
 
 void test_main(void* p NRUNUSED) {
@@ -421,4 +438,5 @@ void test_main(void* p NRUNUSED) {
   test_regex_substrings_get_offsets();
   test_regex_quote();
   test_regex_add_quoted_to_buffer();
+  test_regex_jit_compile();
 }
