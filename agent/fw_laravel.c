@@ -431,12 +431,34 @@ NR_PHP_WRAPPER(nr_laravel_middleware_handle) {
 NR_PHP_WRAPPER_END
 
 /*
+ * Purpose : Whether an exception is the one that exit() and dd() throw to
+ *           unwind the stack (PHP 8.0+), or the one that ends the request
+ *           gracefully (PHP 8.1+). Neither is an error.
+ */
+static bool nr_laravel_is_exit_exception(zend_object* exception) {
+  if (NULL == exception) {
+    return false;
+  }
+#if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
+  if (zend_is_unwind_exit(exception)) {
+    return true;
+  }
+#endif
+#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP 8.1+ */
+  if (zend_is_graceful_exit(exception)) {
+    return true;
+  }
+#endif
+  return false;
+}
+
+/*
  * Purpose : Resolve a key from the Application container, catching any
- *           exception the container throws.
+ *           exception the container throws, except exit().
  *
  * Params  : 1. The Application instance.
  *           2. The key to resolve.
- *           3. Set to true if resolving the key threw an exception.
+ *           3. Set to true if resolving the key threw an exception, or exited.
  *
  * Returns : The resolved value, which the caller must free with
  *           nr_php_zval_free(), or NULL if resolving it threw.
@@ -445,36 +467,54 @@ NR_PHP_WRAPPER_END
  *           dependency cannot reach its backend. nr_laravel_kernel_handle()
  *           resolves keys before Kernel::handle() runs, outside Laravel's own
  *           exception handling, so the exception must not be left pending.
+ *
+ *           exit() is the exception: a binding that exits (a dd() in a
+ *           constructor while debugging) must still end the request, as it
+ *           would without the agent, so it is left pending. The caller must
+ *           not run any more PHP code while it is, and must cancel it with
+ *           zend_clear_exception() if PHP code is about to run, as
+ *           nr_laravel_kernel_handle() does.
  */
 static zval* nr_laravel_resolve(zval* app, const char* key, bool* threw) {
   zval* key_zv = NULL;
-  zval* exception = NULL;
   zval* retval = NULL;
+  zval exception;
+  zval* message = NULL;
+  bool has_message = false;
+  zend_object* prior_exception = EG(exception);
 
   key_zv = nr_php_zval_alloc();
   nr_php_zval_str(key_zv, key);
 
-  retval
-      = nr_php_call_user_func_catch(app, "offsetGet", 1, &key_zv, &exception);
+  retval = nr_php_call_user_func(app, "offsetGet", 1, &key_zv);
   nr_php_zval_free(&key_zv);
 
-  if (NULL != exception) {
-    zval* message
-        = nr_php_get_zval_base_exception_property(exception, "message");
-    bool has_message = nr_php_is_zval_valid_string(message);
-
-    *threw = true;
-    nrl_debug(NRL_FRAMEWORK, "%s: resolving %s threw %.*s: %.*s", __func__, key,
-              NRSAFELEN(nr_php_class_entry_name_length(Z_OBJCE_P(exception))),
-              nr_php_class_entry_name(Z_OBJCE_P(exception)),
-              has_message ? NRSAFELEN(Z_STRLEN_P(message)) : 0,
-              has_message ? Z_STRVAL_P(message) : "");
-
-    nr_php_zval_free(&exception);
-    nr_php_zval_free(&retval);
+  if ((NULL == EG(exception)) || (EG(exception) == prior_exception)) {
+    return retval;
   }
 
-  return retval;
+  *threw = true;
+  nr_php_zval_free(&retval);
+
+  if (nr_laravel_is_exit_exception(EG(exception))) {
+    nrl_debug(NRL_FRAMEWORK, "%s: resolving %s exited", __func__, key);
+    return NULL;
+  }
+
+  ZVAL_OBJ(&exception, EG(exception));
+  Z_ADDREF(exception);
+  zend_clear_exception();
+
+  message = nr_php_get_zval_base_exception_property(&exception, "message");
+  has_message = nr_php_is_zval_valid_string(message);
+  nrl_debug(NRL_FRAMEWORK, "%s: resolving %s threw %.*s: %.*s", __func__, key,
+            NRSAFELEN(nr_php_class_entry_name_length(Z_OBJCE(exception))),
+            nr_php_class_entry_name(Z_OBJCE(exception)),
+            has_message ? NRSAFELEN(Z_STRLEN_P(message)) : 0,
+            has_message ? Z_STRVAL_P(message) : "");
+
+  zval_ptr_dtor(&exception);
+  return NULL;
 }
 
 /*
@@ -622,8 +662,12 @@ static void nr_laravel_instrument_application(zval* app) {
    * replace the default error handling. This is convenient because it allows us
    * to sensibly name transactions when an exception is thrown during routing
    * and also to record the error.
+   *
+   * If resolving the kernel exited, the exit is still pending and ends the
+   * request, so no more PHP code may run.
    */
-  if (!NRINI(ignore_framework_error_exception_handler)) {
+  if (!NRINI(ignore_framework_error_exception_handler)
+      && !nr_laravel_is_exit_exception(EG(exception))) {
     exception_handler = nr_laravel_resolve(
         app, "Illuminate\\Contracts\\Debug\\ExceptionHandler", &handler_threw);
     if (nr_php_is_zval_valid_object(exception_handler)) {
@@ -750,6 +794,18 @@ NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
                      __func__);
     nr_laravel_instrument_application(app_ref);
     nr_php_zval_free(&app_ref);
+
+    /*
+     * The original handle() runs after this callback, and PHP spins forever
+     * if it runs with an exit() pending. Unlike after Application::boot(),
+     * where the exit ends the request, here it has to be cancelled, and
+     * handle() serves the request.
+     */
+    if (nr_laravel_is_exit_exception(EG(exception))) {
+      nrl_debug(NRL_FRAMEWORK, "%s: cancelling exit() from a container lookup",
+                __func__);
+      zend_clear_exception();
+    }
   }
 
 end:
