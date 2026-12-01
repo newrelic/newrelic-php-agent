@@ -41,7 +41,7 @@ jobs:
         with:
           path: php-agent
       - name: Setup go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: ./php-agent/daemon/go.mod
           cache: false
@@ -73,7 +73,7 @@ jobs:
           echo "[${toolchain}]"
           echo "go-toolchain-version=${toolchain}" >> $GITHUB_OUTPUT
       - name: Setup go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ steps.get-go-version.outputs.go-toolchain-version }}
           cache-dependency-path: "**/*.sum"
