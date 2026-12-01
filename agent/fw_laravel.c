@@ -609,10 +609,9 @@ static void nr_laravel_instrument_application(zval* app) {
 
   /*
    * The flag lasts for the request, or for the worker run. On PHP < 7.4 the
-   * transient render and report wraprecs are reset when each transaction
-   * starts, while the flag persists, so a later transaction in the same
-   * request doesn't get them wrapped again. FrankenPHP v1.13.4 only runs on PHP
-   * 8.2 or later, so this only matters outside worker mode.
+   * reset at each transaction start only clears is_wrapped, and the op_array
+   * keeps pointing at the transient render and report wraprecs, so they still
+   * fire in later transactions.
    */
   NRPRG_SHARED(laravel_app_instrumented) = true;
 
@@ -702,7 +701,7 @@ NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
   /*
    * Read Application::$booted (a protected property in every Laravel with
    * Http\Kernel, i.e. 5.0+) rather than call isBooted(), to avoid a call into
-   * PHP code on every request. On a regular request the flag is still unset
+   * PHP code on every request. On a regular request $booted is still false
    * here, because handle() hasn't booted the application yet.
    */
   this_var = nr_php_scope_get(NR_EXECUTE_ORIG_ARGS);
