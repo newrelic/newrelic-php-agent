@@ -26,13 +26,6 @@
 #define PHP_PACKAGE_NAME "laravel/framework"
 
 /*
- * Known issue: users who have replaced the router service with code that
- * doesn't call Router::dispatchToRoute() _and_ have disabled
- * filtering will not get naming without adding PHP code that calls
- * newrelic_name_transaction().
- */
-
-/*
  * Forward declarations of useful static functions.
  */
 
@@ -603,12 +596,24 @@ static void nr_laravel_add_callback_method(const zend_class_entry* ce,
 /*
  * Wrap the global middleware and the exception handler, which requires a
  * booted Application instance.
+ *
+ * The flag is set before anything is wrapped, and nr_laravel_kernel_handle()
+ * skips the application once it is set. It is cleared again only if a
+ * container lookup threw (below). Any other wrap that fails isn't retried
+ * until the next RINIT, which in worker mode means the next worker run.
  */
 static void nr_laravel_instrument_application(zval* app) {
   zval* exception_handler = NULL;
   bool kernel_threw = false;
   bool handler_threw = false;
 
+  /*
+   * The flag lasts for the request, or for the worker run. On PHP < 7.4 the
+   * transient render and report wraprecs are reset when each transaction
+   * starts, while the flag persists, so a later transaction in the same
+   * request doesn't get them wrapped again. FrankenPHP v1.13.4 only runs on PHP
+   * 8.2 or later, so this only matters outside worker mode.
+   */
   NRPRG_SHARED(laravel_app_instrumented) = true;
 
   kernel_threw = !nr_laravel_wrap_middleware(app);
@@ -625,11 +630,11 @@ static void nr_laravel_instrument_application(zval* app) {
     if (nr_php_is_zval_valid_object(exception_handler)) {
       nr_laravel_add_callback_method(Z_OBJCE_P(exception_handler),
                                      NR_PSTR("render"),
-                                     nr_laravel_exception_render TSRMLS_CC);
+                                     nr_laravel_exception_render);
 
       nr_laravel_add_callback_method(Z_OBJCE_P(exception_handler),
                                      NR_PSTR("report"),
-                                     nr_laravel_exception_report TSRMLS_CC);
+                                     nr_laravel_exception_report);
     } else if (!handler_threw) {
       nrl_debug(NRL_FRAMEWORK, "%s: cannot get exception handler", __func__);
     }
@@ -653,7 +658,7 @@ NR_PHP_WRAPPER(nr_laravel_application_boot) {
   NR_UNUSED_SPECIALFN;
   (void)wraprec;
 
-  this_var = nr_php_scope_get(NR_EXECUTE_ORIG_ARGS TSRMLS_CC);
+  this_var = nr_php_scope_get(NR_EXECUTE_ORIG_ARGS);
   if (0 == nr_php_is_zval_valid_object(this_var)) {
     nrl_verbosedebug(NRL_FRAMEWORK, "%s: Application object is invalid",
                      __func__);
@@ -671,10 +676,14 @@ end:
 NR_PHP_WRAPPER_END
 
 /*
- * Long-running workers can boot the application while no transaction is
- * recording, in which case nr_laravel_application_boot() never runs. Wrap the
- * application on the first recorded request instead, once it has booted:
- * regular requests boot it from within handle().
+ * Fallback for an application already booted before this request (long-running
+ * workers that boot while no transaction is recording). Regular requests aren't
+ * booted yet here; nr_laravel_application_boot() wraps them.
+ *
+ * Order of events on a regular request: this before-callback runs before
+ * handle() boots anything, finds $booted still unset and leaves the flag
+ * alone. handle() then boots the application, which runs
+ * nr_laravel_application_boot() and sets the flag.
  */
 NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
   zval* this_var = NULL;
@@ -691,10 +700,10 @@ NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
   }
 
   /*
-   * In a regular request this runs before the kernel boots the application,
-   * so it runs on every request. Read Application::$booted (declared since
-   * Laravel 4.2) rather than call isBooted(), to avoid a call into PHP code
-   * each time.
+   * Read Application::$booted (a protected property in every Laravel with
+   * Http\Kernel, i.e. 5.0+) rather than call isBooted(), to avoid a call into
+   * PHP code on every request. On a regular request the flag is still unset
+   * here, because handle() hasn't booted the application yet.
    */
   this_var = nr_php_scope_get(NR_EXECUTE_ORIG_ARGS);
   if (!nr_php_is_zval_valid_object(this_var)) {
@@ -759,8 +768,8 @@ NR_PHP_WRAPPER_END
  * In this case, `nr_txn_set_path` is called after `NR_PHP_WRAPPER_CALL` with
  * `NR_OK_TO_OVERWRITE` and as this corresponds to the OAPI default of calling
  * the wrapped function callback in func_end, there are no changes required to
- * ensure OAPI compatibility. This entails that the first call to this function
- * gets to name the txn.
+ * ensure OAPI compatibility. This entails that the last call to this function
+ * to finish gets to name the txn.
  */
 NR_PHP_WRAPPER(nr_laravel_router_method_with_request) {
   zval* request = NULL;
@@ -801,9 +810,11 @@ NR_PHP_WRAPPER_END
 
 /*
  * Illuminate\Foundation\Application::__construct() is the earliest chance
- * to detect the Laravel version and apply the corresponding instrumentation.
- * The version number is only available via the Application::VERSION constant,
- * which we cannot access until after the class has been parsed.
+ * to detect the Laravel version. Report the laravel/framework package and its
+ * version, and wrap Application::boot(), which wraps the middleware and the
+ * exception handler. The version number is only available via the
+ * Application::VERSION constant, which we cannot access until after the class
+ * has been parsed.
  */
 NR_PHP_WRAPPER(nr_laravel_application_construct) {
   zval* this_var = nr_php_scope_get(NR_EXECUTE_ORIG_ARGS TSRMLS_CC);
@@ -1057,12 +1068,10 @@ void nr_laravel_enable(TSRMLS_D) {
                   NR_NOT_OK_TO_OVERWRITE);
 
   /*
-   * This is tricky: we want to install a callback using Application::after(),
-   * but we want to do it after services have been set up (and overridden, if
-   * the user is replacing one or more services), since Application::after() is
-   * dependent on having the right router service available. The best place to
-   * do so depends on the version of Laravel. Wait until the Application class
-   * has been loaded to install the callback.
+   * Wait until the Application class has been loaded to detect the Laravel
+   * version. The callback only reports the laravel/framework package and its
+   * version, and wraps Application::boot(), which wraps the middleware and the
+   * exception handler.
    */
   nr_php_wrap_user_function(
       NR_PSTR("Illuminate\\Foundation\\Application::__construct"),
@@ -1080,12 +1089,11 @@ void nr_laravel_enable(TSRMLS_D) {
       nr_laravel_routes_get_route_for_methods TSRMLS_CC);
 
   /*
-   * Name the transaction after the matched route. The callback needs no
-   * Application instance, so it is installed here, on detection, and also
-   * runs when the application was booted while no transaction was recording.
-   * It won't cover the (currently unsupported) case where the router service
-   * has been replaced and the normal Illuminate\Routing\Router methods aren't
-   * called.
+   * Name the transaction after the matched route. The callback doesn't depend
+   * on the Application::__construct or Application::boot callbacks having run,
+   * which is why it is installed here, on detection. It won't cover the
+   * (currently unsupported) case where the router service has been replaced and
+   * the normal Illuminate\Routing\Router methods aren't called.
    *
    * Other Laravel callbacks may also name the transaction. This isn't
    * considered to be an issue, as the last one will win, and that's almost
@@ -1093,25 +1101,18 @@ void nr_laravel_enable(TSRMLS_D) {
    */
   nr_php_wrap_user_function(
       NR_PSTR("Illuminate\\Routing\\Router::prepareResponse"),
-      nr_laravel_router_method_with_request TSRMLS_CC);
+      nr_laravel_router_method_with_request);
 
-  /* Wraps the application if nr_laravel_application_boot() did not run. */
+  /*
+   * Wrap an application that was already booted before the request, which
+   * nr_laravel_application_boot() can't see, and listen for Artisan commands
+   * so we can name those appropriately.
+   */
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO \
     && !defined OVERWRITE_ZEND_EXECUTE_DATA
   nr_php_wrap_user_function_before_after_clean(
       NR_PSTR("Illuminate\\Foundation\\Http\\Kernel::handle"),
       nr_laravel_kernel_handle, NULL, NULL);
-#else
-  nr_php_wrap_user_function(
-      NR_PSTR("Illuminate\\Foundation\\Http\\Kernel::handle"),
-      nr_laravel_kernel_handle);
-#endif
-
-  /*
-   * Listen for Artisan commands so we can name those appropriately.
-   */
-#if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO \
-    && !defined OVERWRITE_ZEND_EXECUTE_DATA
   nr_php_wrap_user_function_before_after_clean(
       NR_PSTR("Symfony\\Component\\Console\\Application::doRun"),
       nr_laravel_console_application_dorun, NULL, NULL);
@@ -1143,6 +1144,9 @@ void nr_laravel_enable(TSRMLS_D) {
       NR_PSTR("Illuminate\\Queue\\Worker::daemonShouldRun"),
       nr_laravel_queue_restart_transaction, NULL, NULL);
 #else
+  nr_php_wrap_user_function(
+      NR_PSTR("Illuminate\\Foundation\\Http\\Kernel::handle"),
+      nr_laravel_kernel_handle);
   nr_php_wrap_user_function(
       NR_PSTR("Symfony\\Component\\Console\\Application::doRun"),
       nr_laravel_console_application_dorun TSRMLS_CC);

@@ -444,7 +444,10 @@ typedef struct _shared_globals_t {
 
   nrframework_t
       current_framework;   // Current request framework (forced or detected)
-  bool laravel_app_instrumented;  // Laravel application wrappers installed
+  // Set when the agent starts instrumenting the Laravel application, and
+  // cleared again if a container lookup threw. Lasts for the request, or for
+  // the worker run.
+  bool laravel_app_instrumented;
   bool wordpress_plugins;  // set based on
                            // newrelic.framework.wordpress.hooks.options
   bool wordpress_core;     // set based on
