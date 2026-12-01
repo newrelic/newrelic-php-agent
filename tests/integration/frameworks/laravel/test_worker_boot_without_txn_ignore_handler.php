@@ -15,13 +15,6 @@ and doesn't name the transaction. test_worker_boot_without_txn_error.php covers
 the same request with the setting off.
 */
 
-/*SKIPIF
-<?php
-if (version_compare(PHP_VERSION, "7.4", "<")) {
-  die("skip: PHP < 7.4 resets user instrumentation when a transaction starts\n");
-}
-*/
-
 /*INI
 newrelic.framework = laravel
 newrelic.error_collector.ignore_framework_error_exception_handler = true

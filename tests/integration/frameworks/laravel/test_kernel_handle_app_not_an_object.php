@@ -12,13 +12,6 @@ must leave it alone, even if it is an array with a truthy "booted" key, rather
 than treat it as the application and call into it.
 */
 
-/*SKIPIF
-<?php
-if (version_compare(PHP_VERSION, "7.4", "<")) {
-  die("skip: PHP < 7.4 resets user instrumentation when a transaction starts\n");
-}
-*/
-
 /*INI
 newrelic.framework = laravel
 */

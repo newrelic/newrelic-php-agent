@@ -13,13 +13,6 @@ the request without calling its successor names the transaction, because the
 router never gets to name it after the matched route.
 */
 
-/*SKIPIF
-<?php
-if (version_compare(PHP_VERSION, "7.4", "<")) {
-  die("skip: PHP < 7.4 resets user instrumentation when a transaction starts\n");
-}
-*/
-
 /*INI
 newrelic.framework = laravel
 */

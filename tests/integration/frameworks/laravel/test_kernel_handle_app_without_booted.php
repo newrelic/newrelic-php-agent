@@ -13,13 +13,6 @@ class's __get(), which can throw (Laravel's Container::__get() throws for an
 unbound key).
 */
 
-/*SKIPIF
-<?php
-if (version_compare(PHP_VERSION, "7.4", "<")) {
-  die("skip: PHP < 7.4 resets user instrumentation when a transaction starts\n");
-}
-*/
-
 /*INI
 newrelic.framework = laravel
 */

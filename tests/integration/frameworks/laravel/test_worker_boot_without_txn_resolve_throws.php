@@ -15,13 +15,6 @@ the next recorded request, so that the exception handler is still wrapped once
 the outage is over.
 */
 
-/*SKIPIF
-<?php
-if (version_compare(PHP_VERSION, "7.4", "<")) {
-  die("skip: PHP < 7.4 resets user instrumentation when a transaction starts\n");
-}
-*/
-
 /*INI
 newrelic.framework = laravel
 */

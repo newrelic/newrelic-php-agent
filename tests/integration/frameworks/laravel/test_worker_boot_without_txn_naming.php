@@ -14,13 +14,6 @@ from the Kernel::handle() fallback. test_worker_boot_without_txn_error.php
 proves the fallback.
 */
 
-/*SKIPIF
-<?php
-if (version_compare(PHP_VERSION, "7.4", "<")) {
-  die("skip: PHP < 7.4 resets user instrumentation when a transaction starts\n");
-}
-*/
-
 /*INI
 newrelic.framework = laravel
 */

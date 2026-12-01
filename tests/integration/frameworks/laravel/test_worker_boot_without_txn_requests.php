@@ -13,13 +13,6 @@ error reported and run the middleware wrapper. Three requests run in one
 worker: one that throws, one that returns, and one that throws again.
 */
 
-/*SKIPIF
-<?php
-if (version_compare(PHP_VERSION, "7.4", "<")) {
-  die("skip: PHP < 7.4 resets user instrumentation when a transaction starts\n");
-}
-*/
-
 /*INI
 newrelic.framework = laravel
 */

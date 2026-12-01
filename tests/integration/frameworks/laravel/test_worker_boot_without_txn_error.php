@@ -11,13 +11,6 @@ the daemon has not connected the application yet), exceptions handled by the
 Laravel exception handler during later requests must still be reported.
 */
 
-/*SKIPIF
-<?php
-if (version_compare(PHP_VERSION, "7.4", "<")) {
-  die("skip: PHP < 7.4 resets user instrumentation when a transaction starts\n");
-}
-*/
-
 /*INI
 newrelic.framework = laravel
 */
