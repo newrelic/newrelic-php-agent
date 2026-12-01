@@ -697,14 +697,54 @@ NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
    * each time.
    */
   this_var = nr_php_scope_get(NR_EXECUTE_ORIG_ARGS);
-  app = nr_php_get_zval_object_property(this_var, "app");
-  booted = nr_php_get_zval_object_property(app, "booted");
-  if (nr_php_is_zval_true(booted)) {
-    nrl_verbosedebug(NRL_FRAMEWORK, "%s: wrapping booted application",
-                     __func__);
-    nr_laravel_instrument_application(app);
+  if (!nr_php_is_zval_valid_object(this_var)) {
+    nrl_verbosedebug(NRL_FRAMEWORK, "%s: Kernel object is invalid", __func__);
+    goto end;
   }
 
+  /*
+   * nr_php_get_zval_object_property() also reads array keys, so check that
+   * Kernel::$app is an object before treating it as the application.
+   */
+  app = nr_php_get_zval_object_property(this_var, "app");
+  if (!nr_php_is_zval_valid_object(app)) {
+    nrl_verbosedebug(NRL_FRAMEWORK, "%s: Kernel::$app is not an object",
+                     __func__);
+    goto end;
+  }
+
+  /*
+   * Reading a property the class doesn't declare calls its __get(), which is
+   * the call into PHP code this avoids, and which can throw: Laravel's
+   * Container::__get() throws for an unbound key.
+   */
+  if (NULL
+      == zend_hash_str_find_ptr(&Z_OBJCE_P(app)->properties_info,
+                                NR_PSTR("booted"))) {
+    nrl_verbosedebug(NRL_FRAMEWORK, "%s: %.*s does not declare $booted",
+                     __func__,
+                     NRSAFELEN(nr_php_class_entry_name_length(Z_OBJCE_P(app))),
+                     nr_php_class_entry_name(Z_OBJCE_P(app)));
+    goto end;
+  }
+
+  booted = nr_php_get_zval_object_property(app, "booted");
+  if (nr_php_is_zval_true(booted)) {
+    /*
+     * app points into the kernel's property table. Hold a reference of our
+     * own, as the container lookups run PHP code that could reassign
+     * Kernel::$app.
+     */
+    zval* app_ref = nr_php_zval_alloc();
+
+    ZVAL_COPY(app_ref, app);
+    nrl_verbosedebug(NRL_FRAMEWORK, "%s: wrapping booted application",
+                     __func__);
+    nr_laravel_instrument_application(app_ref);
+    nr_php_zval_free(&app_ref);
+  }
+
+end:
   nr_php_scope_release(&this_var);
 
   NR_PHP_WRAPPER_CALL;
