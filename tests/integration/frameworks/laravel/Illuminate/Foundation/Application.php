@@ -31,7 +31,10 @@ namespace Illuminate\Foundation {
         /* Keys whose resolution throws a RuntimeException. */
         public $throwOnResolve = array();
 
-        /* Keys whose resolution calls exit(), as a dd() in a binding does. */
+        /*
+         * Keys whose resolution prints a line and calls exit(), as a dd() in a
+         * binding does.
+         */
         public $exitOnResolve = array();
 
         public function __construct() {
@@ -65,6 +68,7 @@ namespace Illuminate\Foundation {
             }
 
             if (in_array($key, $this->exitOnResolve, true)) {
+                echo "exit while resolving $key\n";
                 exit;
             }
 

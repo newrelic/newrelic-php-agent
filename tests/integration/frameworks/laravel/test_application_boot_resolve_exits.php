@@ -25,6 +25,7 @@ newrelic.framework = laravel
 
 /*EXPECT
 before boot
+exit while resolving Illuminate\Contracts\Debug\ExceptionHandler
 */
 
 require_once __DIR__ . '/mock_worker_boot.php';

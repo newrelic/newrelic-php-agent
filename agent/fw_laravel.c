@@ -459,10 +459,11 @@ static bool nr_laravel_is_exit_exception(zend_object* exception) {
  *
  * Params  : 1. The Application instance.
  *           2. The key to resolve.
- *           3. Set to true if resolving the key threw an exception, or exited.
+ *           3. Set to true if resolving the key threw an exception other than
+ *              exit(). Left alone if it exited.
  *
  * Returns : The resolved value, which the caller must free with
- *           nr_php_zval_free(), or NULL if resolving it threw.
+ *           nr_php_zval_free(), or NULL if resolving it threw or exited.
  *
  * Note    : Resolving a key can throw, for example when a binding's
  *           dependency cannot reach its backend. nr_laravel_kernel_handle()
@@ -471,8 +472,9 @@ static bool nr_laravel_is_exit_exception(zend_object* exception) {
  *
  *           exit() is the exception: a binding that exits (a dd() in a
  *           constructor while debugging) must still end the request, as it
- *           would without the agent, so it is left pending. The caller must
- *           not run any more PHP code while it is, and must cancel it with
+ *           would without the agent, so it is left pending, and *threw isn't
+ *           set: an exit isn't a failure to retry. The caller must not run
+ *           any more PHP code while it is pending, and must cancel it with
  *           zend_clear_exception() if PHP code is about to run, as
  *           nr_laravel_kernel_handle() does.
  */
@@ -494,13 +496,14 @@ static zval* nr_laravel_resolve(zval* app, const char* key, bool* threw) {
     return retval;
   }
 
-  *threw = true;
   nr_php_zval_free(&retval);
 
   if (nr_laravel_is_exit_exception(EG(exception))) {
     nrl_debug(NRL_FRAMEWORK, "%s: resolving %s exited", __func__, key);
     return NULL;
   }
+
+  *threw = true;
 
   ZVAL_OBJ(&exception, EG(exception));
   Z_ADDREF(exception);
@@ -519,8 +522,8 @@ static zval* nr_laravel_resolve(zval* app, const char* key, bool* threw) {
 }
 
 /*
- * Returns : false if resolving the HTTP kernel threw an exception, true
- *           otherwise.
+ * Returns : false if resolving the HTTP kernel threw an exception other than
+ *           exit(), true otherwise.
  */
 static bool nr_laravel_wrap_middleware(zval* app) {
   zval* kernel = NULL;
@@ -531,7 +534,7 @@ static bool nr_laravel_wrap_middleware(zval* app) {
   kernel
       = nr_laravel_resolve(app, "Illuminate\\Contracts\\Http\\Kernel", &threw);
   if (0 == nr_php_is_zval_valid_object(kernel)) {
-    if (!threw) {
+    if (!threw && !nr_laravel_is_exit_exception(EG(exception))) {
       nrl_debug(NRL_FRAMEWORK, "%s: cannot get HTTP kernel", __func__);
     }
     goto leave;
@@ -640,8 +643,9 @@ static void nr_laravel_add_callback_method(const zend_class_entry* ce,
  *
  * The flag is set before anything is wrapped, and nr_laravel_kernel_handle()
  * skips the application once it is set. It is cleared again only if a
- * container lookup threw (below). Any other wrap that fails isn't retried
- * until the next RINIT, which in worker mode means the next worker run.
+ * container lookup threw an exception other than exit() (below). Any other
+ * wrap that fails, and a lookup that exits, isn't retried until the next
+ * RINIT, which in worker mode means the next worker run.
  */
 static void nr_laravel_instrument_application(zval* app) {
   zval* exception_handler = NULL;
@@ -664,8 +668,8 @@ static void nr_laravel_instrument_application(zval* app) {
    * to sensibly name transactions when an exception is thrown during routing
    * and also to record the error.
    *
-   * If resolving the kernel exited, the exit is still pending and ends the
-   * request, so no more PHP code may run.
+   * If resolving the kernel exited, the exit is still pending, so no more PHP
+   * code may run here.
    */
   if (!NRINI(ignore_framework_error_exception_handler)
       && !nr_laravel_is_exit_exception(EG(exception))) {
@@ -679,7 +683,7 @@ static void nr_laravel_instrument_application(zval* app) {
       nr_laravel_add_callback_method(Z_OBJCE_P(exception_handler),
                                      NR_PSTR("report"),
                                      nr_laravel_exception_report);
-    } else if (!handler_threw) {
+    } else if (!handler_threw && !nr_laravel_is_exit_exception(EG(exception))) {
       nrl_debug(NRL_FRAMEWORK, "%s: cannot get exception handler", __func__);
     }
   }
@@ -688,8 +692,12 @@ static void nr_laravel_instrument_application(zval* app) {
 
   /*
    * A lookup that threw may succeed later, e.g. once a backend outage is
-   * over, so let the next recorded request retry. In a long-running worker
-   * the flag otherwise stays set for the rest of the worker's run.
+   * over, so let the next recorded request retry. A lookup that exited isn't
+   * retried: after Application::boot() the exit ends the request, and in
+   * nr_laravel_kernel_handle() it is cancelled, so a retry would run the
+   * exiting binding, and print its output, on every request. In a
+   * long-running worker the flag otherwise stays set for the rest of the
+   * worker's run.
    */
   if (kernel_threw || handler_threw) {
     NRPRG_SHARED(laravel_app_instrumented) = false;
@@ -797,10 +805,11 @@ NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
     nr_php_zval_free(&app_ref);
 
     /*
-     * The original handle() runs after this callback, and PHP spins forever
-     * if it runs with an exit() pending. Unlike after Application::boot(),
-     * where the exit ends the request, here it has to be cancelled, and
-     * handle() serves the request.
+     * The original handle() runs after this callback, and with an exit()
+     * pending it never returned in testing (the process busy-looped). Unlike
+     * after Application::boot(), where the exit ends the request, here it has
+     * to be cancelled, and handle() serves the request. The flag stays set,
+     * so later requests don't run the exiting lookup again.
      */
     if (nr_laravel_is_exit_exception(EG(exception))) {
       nrl_debug(NRL_FRAMEWORK, "%s: cancelling exit() from a container lookup",
