@@ -5,9 +5,12 @@
  */
 
 /*DESCRIPTION
-When the application boots inside a transaction (the regular case), the
-application-level wrappers are installed from Application::boot() and the
-HTTP kernel fallback must not change naming or error reporting.
+A worker bootstrap that is recorded boots the application inside a
+transaction, before Kernel::handle() runs. The application-level wrappers are
+installed from Application::boot(), and the HTTP kernel fallback must find
+them in place: it must not look the kernel up again, and must not change
+naming or error reporting. The regular case, where handle() boots the
+application, is test_kernel_handle_boots_application.php.
 */
 
 /*INI
@@ -33,7 +36,7 @@ Supportability/InstrumentedFunction/App\Http\Middleware\MockMiddleware::handle, 
         "type": "TransactionError",
         "timestamp": "??",
         "error.class": "RuntimeException",
-        "error.message": "??",
+        "error.message": "Exception 'RuntimeException' with message 'boom' in __FILE__:??",
         "transactionName": "OtherTransaction\/Action\/App\\Exceptions\\Handler@render",
         "duration": "??",
         "nr.transactionGuid": "??",
@@ -52,14 +55,16 @@ Supportability/InstrumentedFunction/App\Http\Middleware\MockMiddleware::handle, 
 
 /*EXPECT
 ok - exception rendered
+ok - instrumented once
 */
 
 require_once __DIR__ . '/mock_worker_boot.php';
 require_once __DIR__ . '/../../../include/tap.php';
 
-$kernel = mock_worker_boot('mock.route');
+list($app, $kernel) = mock_kernel('mock.route', true);
 
 $response = $kernel->handle(new Illuminate\Http\Request, function ($request) {
     throw new RuntimeException('boom');
 });
 tap_equal('rendered', $response, 'exception rendered');
+tap_equal(1, $app->resolveCount['Illuminate\Contracts\Http\Kernel'], 'instrumented once');

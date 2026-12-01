@@ -9,6 +9,9 @@ Long-running workers (e.g. Laravel Octane on FrankenPHP) construct and boot the
 application once. When no transaction is recording at that point (for example,
 the daemon has not connected the application yet), the agent must still name
 the transactions of the requests handled afterwards after the matched route.
+This proves that prepareResponse() is wrapped when Laravel is detected, not
+from the Kernel::handle() fallback. test_worker_boot_without_txn_error.php
+proves the fallback.
 */
 
 /*SKIPIF
