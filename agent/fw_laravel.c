@@ -432,8 +432,9 @@ NR_PHP_WRAPPER_END
 
 /*
  * Purpose : Whether an exception is the one that exit() and dd() throw to
- *           unwind the stack (PHP 8.0+), or the one that ends the request
- *           gracefully (PHP 8.1+). Neither is an error.
+ *           unwind the stack (PHP 8.0+), or the one PHP throws into a
+ *           suspended Fiber that is being destroyed, to unwind it (PHP 8.1+).
+ *           Neither is an error.
  */
 static bool nr_laravel_is_exit_exception(zend_object* exception) {
   if (NULL == exception) {
