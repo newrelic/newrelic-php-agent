@@ -437,16 +437,69 @@ NR_PHP_WRAPPER(nr_laravel_middleware_handle) {
 }
 NR_PHP_WRAPPER_END
 
-static void nr_laravel_wrap_middleware(zval* app TSRMLS_DC) {
+/*
+ * Purpose : Resolve a key from the Application container, catching any
+ *           exception the container throws.
+ *
+ * Params  : 1. The Application instance.
+ *           2. The key to resolve.
+ *           3. Set to true if resolving the key threw an exception.
+ *
+ * Returns : The resolved value, which the caller must free with
+ *           nr_php_zval_free(), or NULL if resolving it threw.
+ *
+ * Note    : Resolving a key can throw, for example when a binding's
+ *           dependency cannot reach its backend. nr_laravel_kernel_handle()
+ *           resolves keys before Kernel::handle() runs, outside Laravel's own
+ *           exception handling, so the exception must not be left pending.
+ */
+static zval* nr_laravel_resolve(zval* app, const char* key, bool* threw) {
+  zval* key_zv = NULL;
+  zval* exception = NULL;
+  zval* retval = NULL;
+
+  key_zv = nr_php_zval_alloc();
+  nr_php_zval_str(key_zv, key);
+
+  retval
+      = nr_php_call_user_func_catch(app, "offsetGet", 1, &key_zv, &exception);
+  nr_php_zval_free(&key_zv);
+
+  if (NULL != exception) {
+    zval* message
+        = nr_php_get_zval_base_exception_property(exception, "message");
+    bool has_message = nr_php_is_zval_valid_string(message);
+
+    *threw = true;
+    nrl_debug(NRL_FRAMEWORK, "%s: resolving %s threw %.*s: %.*s", __func__, key,
+              NRSAFELEN(nr_php_class_entry_name_length(Z_OBJCE_P(exception))),
+              nr_php_class_entry_name(Z_OBJCE_P(exception)),
+              has_message ? NRSAFELEN(Z_STRLEN_P(message)) : 0,
+              has_message ? Z_STRVAL_P(message) : "");
+
+    nr_php_zval_free(&exception);
+    nr_php_zval_free(&retval);
+  }
+
+  return retval;
+}
+
+/*
+ * Returns : false if resolving the HTTP kernel threw an exception, true
+ *           otherwise.
+ */
+static bool nr_laravel_wrap_middleware(zval* app) {
   zval* kernel = NULL;
   zval* middleware = NULL;
   zval* classname = NULL;
+  bool threw = false;
 
-  kernel = nr_php_call_offsetGet(
-      app, "Illuminate\\Contracts\\Http\\Kernel" TSRMLS_CC);
-
+  kernel
+      = nr_laravel_resolve(app, "Illuminate\\Contracts\\Http\\Kernel", &threw);
   if (0 == nr_php_is_zval_valid_object(kernel)) {
-    nrl_verbosedebug(NRL_FRAMEWORK, "%s: cannot get HTTP kernel", __func__);
+    if (!threw) {
+      nrl_debug(NRL_FRAMEWORK, "%s: cannot get HTTP kernel", __func__);
+    }
     goto leave;
   }
 
@@ -499,6 +552,7 @@ static void nr_laravel_wrap_middleware(zval* app TSRMLS_DC) {
 
 leave:
   nr_php_zval_free(&kernel);
+  return !threw;
 }
 
 /*
@@ -552,10 +606,12 @@ static void nr_laravel_add_callback_method(const zend_class_entry* ce,
  */
 static void nr_laravel_instrument_application(zval* app) {
   zval* exception_handler = NULL;
+  bool kernel_threw = false;
+  bool handler_threw = false;
 
   NRPRG_SHARED(laravel_app_instrumented) = true;
 
-  nr_laravel_wrap_middleware(app TSRMLS_CC);
+  kernel_threw = !nr_laravel_wrap_middleware(app);
 
   /*
    * Laravel has a known interface applications can implement to supplement or
@@ -564,8 +620,8 @@ static void nr_laravel_instrument_application(zval* app) {
    * and also to record the error.
    */
   if (!NRINI(ignore_framework_error_exception_handler)) {
-    exception_handler = nr_php_call_offsetGet(
-        app, "Illuminate\\Contracts\\Debug\\ExceptionHandler" TSRMLS_CC);
+    exception_handler = nr_laravel_resolve(
+        app, "Illuminate\\Contracts\\Debug\\ExceptionHandler", &handler_threw);
     if (nr_php_is_zval_valid_object(exception_handler)) {
       nr_laravel_add_callback_method(Z_OBJCE_P(exception_handler),
                                      NR_PSTR("render"),
@@ -574,13 +630,21 @@ static void nr_laravel_instrument_application(zval* app) {
       nr_laravel_add_callback_method(Z_OBJCE_P(exception_handler),
                                      NR_PSTR("report"),
                                      nr_laravel_exception_report TSRMLS_CC);
-    } else {
-      nrl_verbosedebug(NRL_FRAMEWORK, "%s: cannot get exception handler",
-                       __func__);
+    } else if (!handler_threw) {
+      nrl_debug(NRL_FRAMEWORK, "%s: cannot get exception handler", __func__);
     }
   }
 
   nr_php_zval_free(&exception_handler);
+
+  /*
+   * A lookup that threw may succeed later, e.g. once a backend outage is
+   * over, so let the next recorded request retry. In a long-running worker
+   * the flag otherwise stays set for the rest of the worker's run.
+   */
+  if (kernel_threw || handler_threw) {
+    NRPRG_SHARED(laravel_app_instrumented) = false;
+  }
 }
 
 NR_PHP_WRAPPER(nr_laravel_application_boot) {
