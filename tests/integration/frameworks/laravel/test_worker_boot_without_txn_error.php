@@ -25,6 +25,7 @@ newrelic.framework = laravel
 /*EXPECT_METRICS_EXIST
 Errors/all
 OtherTransaction/Action/App\Exceptions\Handler@render
+Supportability/InstrumentedFunction/App\Http\Middleware\MockMiddleware::handle, 1
 */
 
 /*EXPECT_ERROR_EVENTS

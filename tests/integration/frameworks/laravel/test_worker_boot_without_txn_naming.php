@@ -24,6 +24,7 @@ newrelic.framework = laravel
 
 /*EXPECT_METRICS_EXIST
 OtherTransaction/Action/mock.route
+Supportability/InstrumentedFunction/App\Http\Middleware\MockMiddleware::handle, 1
 */
 
 /*EXPECT_METRICS_DONT_EXIST
