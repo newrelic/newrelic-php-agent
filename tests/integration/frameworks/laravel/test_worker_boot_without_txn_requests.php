@@ -109,5 +109,8 @@ $response = $kernel->handle(new Illuminate\Http\Request, function ($request) {
 });
 tap_equal('rendered', $response, 'request 3 exception rendered');
 
-/* The fallback looked the kernel up on request 1 only. */
-tap_equal(1, $app->resolveCount['Illuminate\Contracts\Http\Kernel'], 'instrumented once');
+/*
+ * The fallback looked the exception handler up on request 1 only. The mock
+ * kernel looks it up on requests 1 and 3 too, to handle their exceptions.
+ */
+tap_equal(3, $app->resolveCount['Illuminate\Contracts\Debug\ExceptionHandler'], 'instrumented once');

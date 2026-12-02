@@ -7,14 +7,15 @@
 /*DESCRIPTION
 Long-running workers (e.g. Laravel Octane on FrankenPHP) construct and boot the
 application once. When no transaction is recording at that point, the agent
-resolves the HTTP kernel and the exception handler from the container on the
-first recorded request, before Kernel::handle() runs. The HTTP kernel is the
-one already handling the request, so in a real outage only the exception
-handler's lookup throws (its dependencies reach Redis or a database). The agent
-must retry that lookup on the next recorded request, so that the exception
+resolves the exception handler from the container on the first recorded
+request, before Kernel::handle() runs, and wraps the middleware of the kernel
+serving the request without looking the kernel up. If the exception handler's
+lookup throws (its dependencies reach Redis or a database during an outage),
+the agent must catch the exception rather than let it escape handle(), and
+must retry the lookup on the next recorded request, so that the exception
 handler is wrapped once the outage is over. The middleware, wrapped on the
-first request, stays wrapped. test_worker_boot_without_txn_resolve_throws.php
-covers both lookups throwing.
+first request, stays wrapped. test_application_boot_resolve_throws.php covers
+the HTTP kernel's lookup throwing after Application::boot().
 */
 
 /*INI
@@ -61,7 +62,7 @@ Supportability/InstrumentedFunction/App\Http\Middleware\MockMiddleware::handle, 
 /*EXPECT
 ok - request 1 handled
 ok - request 2 exception rendered
-ok - kernel looked up on both requests
+ok - kernel not looked up
 ok - exception handler looked up on both requests, and by the kernel
 */
 
@@ -96,7 +97,7 @@ $response = $kernel->handle(new Illuminate\Http\Request, function ($request) {
 });
 tap_equal('rendered', $response, 'request 2 exception rendered');
 
-tap_equal(2, $app->resolveCount['Illuminate\Contracts\Http\Kernel'], 'kernel looked up on both requests');
+tap_equal(0, $app->resolveCount['Illuminate\Contracts\Http\Kernel'] ?? 0, 'kernel not looked up');
 
 /*
  * The agent looks the exception handler up on requests 1 and 2, and the mock

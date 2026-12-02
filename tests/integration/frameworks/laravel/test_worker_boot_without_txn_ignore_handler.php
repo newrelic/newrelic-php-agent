@@ -33,7 +33,7 @@ OtherTransaction/Action/App\Exceptions\Handler@render
 
 /*EXPECT
 ok - exception rendered
-ok - middleware still wrapped
+ok - kernel not looked up
 ok - exception handler looked up only by the application
 */
 
@@ -51,8 +51,11 @@ $response = $kernel->handle(new Illuminate\Http\Request, function ($request) {
 });
 tap_equal('rendered', $response, 'exception rendered');
 
-/* The fallback looked the kernel up to wrap the middleware. */
-tap_equal(1, $app->resolveCount['Illuminate\Contracts\Http\Kernel'], 'middleware still wrapped');
+/*
+ * The fallback wraps the middleware of the kernel serving the request, without
+ * looking the kernel up.
+ */
+tap_equal(0, $app->resolveCount['Illuminate\Contracts\Http\Kernel'] ?? 0, 'kernel not looked up');
 
 /* Only the mock kernel's catch block looked the handler up, not the agent. */
 tap_equal(1, $app->resolveCount['Illuminate\Contracts\Debug\ExceptionHandler'], 'exception handler looked up only by the application');

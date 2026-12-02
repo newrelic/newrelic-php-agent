@@ -74,7 +74,8 @@ $response = $kernel->handle(new Illuminate\Http\Request, function ($request) {
     throw new RuntimeException('unrecorded boom');
 });
 tap_equal('rendered', $response, 'unrecorded request exception rendered');
-tap_equal(0, $app->resolveCount['Illuminate\Contracts\Http\Kernel'] ?? 0, 'not instrumented while unrecorded');
+/* Only the mock kernel looked the exception handler up, to handle A's exception. */
+tap_equal(1, $app->resolveCount['Illuminate\Contracts\Debug\ExceptionHandler'], 'not instrumented while unrecorded');
 
 /* Request B: the first recorded request. The fallback installs the wrappers. */
 newrelic_start_transaction(ini_get('newrelic.appname'));
@@ -82,4 +83,5 @@ $response = $kernel->handle(new Illuminate\Http\Request, function ($request) {
     throw new RuntimeException('recorded boom');
 });
 tap_equal('rendered', $response, 'recorded request exception rendered');
-tap_equal(1, $app->resolveCount['Illuminate\Contracts\Http\Kernel'] ?? 0, 'instrumented on the first recorded request');
+/* The fallback looked it up too, and the mock kernel did again for B's exception. */
+tap_equal(3, $app->resolveCount['Illuminate\Contracts\Debug\ExceptionHandler'], 'instrumented on the first recorded request');

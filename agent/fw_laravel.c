@@ -445,8 +445,9 @@ NR_PHP_WRAPPER_END
  *
  * Note    : Resolving a key can throw, for example when a binding's
  *           dependency cannot reach its backend. nr_laravel_kernel_handle()
- *           resolves keys before Kernel::handle() runs, outside Laravel's own
- *           exception handling, so the exception must not be left pending.
+ *           resolves the exception handler before Kernel::handle() runs,
+ *           outside Laravel's own exception handling, so the exception must
+ *           not be left pending.
  *
  *           exit() is the exception: a binding that exits (a dd() in a
  *           constructor while debugging) must still end the request, as it
@@ -495,17 +496,26 @@ static zval* nr_laravel_resolve(zval* app, const char* key, bool* threw) {
 }
 
 /*
+ * Params  : 1. The Application instance.
+ *           2. The HTTP kernel, or NULL to resolve it from the Application.
+ *
  * Returns : false if resolving the HTTP kernel threw an exception other than
  *           exit(), true otherwise.
  */
-static bool nr_laravel_wrap_middleware(zval* app) {
+static bool nr_laravel_wrap_middleware(zval* app, zval* http_kernel) {
   zval* kernel = NULL;
+  zval* resolved = NULL;
   zval* middleware = NULL;
   zval* classname = NULL;
   bool threw = false;
 
-  kernel
-      = nr_laravel_resolve(app, "Illuminate\\Contracts\\Http\\Kernel", &threw);
+  if (NULL == http_kernel) {
+    resolved = nr_laravel_resolve(app, "Illuminate\\Contracts\\Http\\Kernel",
+                                  &threw);
+    kernel = resolved;
+  } else {
+    kernel = http_kernel;
+  }
   if (0 == nr_php_is_zval_valid_object(kernel)) {
     if (!threw && !nr_php_is_exit_exception(EG(exception))) {
       nrl_debug(NRL_FRAMEWORK, "%s: cannot get HTTP kernel", __func__);
@@ -561,7 +571,7 @@ static bool nr_laravel_wrap_middleware(zval* app) {
   ZEND_HASH_FOREACH_END();
 
 leave:
-  nr_php_zval_free(&kernel);
+  nr_php_zval_free(&resolved);
   return !threw;
 }
 
@@ -614,13 +624,19 @@ static void nr_laravel_add_callback_method(const zend_class_entry* ce,
  * Wrap the global middleware and the exception handler, which requires a
  * booted Application instance.
  *
- * The flag is set before anything is wrapped, and nr_laravel_kernel_handle()
- * skips the application once it is set. It is cleared again only if a
- * container lookup threw an exception other than exit() (below). Any other
- * wrap that fails, and a lookup that exits, isn't retried until the next
- * RINIT, which in worker mode means the next worker run.
+ * Params  : 1. The Application instance.
+ *           2. The HTTP kernel, or NULL to resolve it from the Application.
+ *
+ * Sets laravel_app_instrumented before wrapping anything, and
+ * nr_laravel_kernel_handle() skips the application while it is set. The flag
+ * is cleared again only if a container lookup threw an exception other than
+ * exit() (below). So any other wrap that fails, and a lookup that exits, isn't
+ * retried by the Kernel::handle() fallback until the flag is reset at the end
+ * of the request, which in worker mode means the end of the worker run.
+ * nr_laravel_application_boot() doesn't check the flag, so a later
+ * Application::boot() in the same request still runs this again.
  */
-static void nr_laravel_instrument_application(zval* app) {
+static void nr_laravel_instrument_application(zval* app, zval* http_kernel) {
   zval* exception_handler = NULL;
   bool kernel_threw = false;
   bool handler_threw = false;
@@ -633,7 +649,7 @@ static void nr_laravel_instrument_application(zval* app) {
    */
   NRPRG_SHARED(laravel_app_instrumented) = true;
 
-  kernel_threw = !nr_laravel_wrap_middleware(app);
+  kernel_threw = !nr_laravel_wrap_middleware(app, http_kernel);
 
   /*
    * Laravel has a known interface applications can implement to supplement or
@@ -693,7 +709,7 @@ NR_PHP_WRAPPER(nr_laravel_application_boot) {
 
   NR_PHP_WRAPPER_CALL;
 
-  nr_laravel_instrument_application(this_var);
+  nr_laravel_instrument_application(this_var, NULL);
 
 end:
   nr_php_scope_release(&this_var);
@@ -737,8 +753,10 @@ NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
   }
 
   /*
-   * nr_php_get_zval_object_property() also reads array keys, so check that
-   * Kernel::$app is an object before treating it as the application.
+   * Kernel::$app can hold anything a subclass assigns. Check that it is an
+   * object before Z_OBJCE_P() below dereferences it as one, and before
+   * nr_php_get_zval_object_property(), which would read a "booted" key from
+   * an array.
    */
   app = nr_php_get_zval_object_property(this_var, "app");
   if (!nr_php_is_zval_valid_object(app)) {
@@ -766,15 +784,20 @@ NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
   if (nr_php_is_zval_true(booted)) {
     /*
      * app points into the kernel's property table. Hold a reference of our
-     * own, as the container lookups run PHP code that could reassign
-     * Kernel::$app.
+     * own, as the exception handler's lookup runs PHP code that could
+     * reassign Kernel::$app.
      */
     zval* app_ref = nr_php_zval_alloc();
 
     ZVAL_COPY(app_ref, app);
     nrl_verbosedebug(NRL_FRAMEWORK, "%s: wrapping booted application",
                      __func__);
-    nr_laravel_instrument_application(app_ref);
+    /*
+     * Wrap the middleware of the kernel serving this request, rather than
+     * resolve the kernel from the container: that lookup could run user code,
+     * throw or exit, and could return a different kernel.
+     */
+    nr_laravel_instrument_application(app_ref, this_var);
     nr_php_zval_free(&app_ref);
 
     /*
