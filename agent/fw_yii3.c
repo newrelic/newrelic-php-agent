@@ -44,6 +44,9 @@ NR_PHP_WRAPPER(nr_yii3_router_get_route) {
     nr_txn_set_path("Yii3", NRPRG(txn), transaction_name, NR_PATH_TYPE_ACTION,
                     NR_NOT_OK_TO_OVERWRITE);
   }
+
+  nr_php_arg_release(&route_zval);
+  nr_free(transaction_name);
 }
 NR_PHP_WRAPPER_END
 
