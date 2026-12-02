@@ -301,8 +301,15 @@ tests/%.o: tests/%.c
 #
 # Implicit rule to build test binaries.
 #
+#
+# $(TEST_NEWRELIC_SHARED_LIBADD) (which carries the PCRE we build axiom against)
+# is deliberately placed before $(PHP_EMBED_LIBRARY): the embed library bundles
+# its own copy of PCRE, and the linker only pulls archive members to satisfy
+# symbols that are still undefined. Listing our PCRE first makes the test
+# binaries use it instead of the copy bundled with PHP.
+#
 tests/test_%: tests/test_%.o $(TLIB_OBJS) $(PHP_MODULES)
-	$(CC) -o $@ $(LDFLAGS) $(TEST_LDFLAGS) $< $(PHP_EMBED_LIBRARY) $(TLIB_OBJS) $(wildcard .libs/*.o) $(LIBS) $(EXTRA_LIBS) $(TEST_LIBS) $(TEST_NEWRELIC_SHARED_LIBADD)
+	$(CC) -o $@ $(LDFLAGS) $(TEST_LDFLAGS) $< $(TLIB_OBJS) $(wildcard .libs/*.o) $(TEST_NEWRELIC_SHARED_LIBADD) $(PHP_EMBED_LIBRARY) $(LIBS) $(EXTRA_LIBS) $(TEST_LIBS)
 
 #
 # Secondary declaration to prevent the intermediate .o files from being
