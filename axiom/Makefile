@@ -64,7 +64,7 @@ AXIOM_CFLAGS += -Wno-typedef-redefinition
 AXIOM_CFLAGS += -Wno-missing-field-initializers
 endif
 
-PCRE_CFLAGS := $(shell pkg-config --cflags libpcre2-8)
+PCRE_CFLAGS := -I$(PCRE_PREFIX)/include
 
 #
 # Correct agent version handling.

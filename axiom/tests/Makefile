@@ -110,7 +110,7 @@ ifeq (yes,$(PCRE_STATIC))
     PCRE_LDLIBS := -L$(PCRE_PREFIX)/lib -l:libpcre2-8.a
   endif
 else 
-PCRE_LDLIBS := -L$(PCRE_PREFIX)/lib -lpcre2-8
+PCRE_LDLIBS := -L$(PCRE_PREFIX)/lib -Wl,-rpath,$(PCRE_PREFIX)/lib -lpcre2-8
 endif
 
 all: tests
