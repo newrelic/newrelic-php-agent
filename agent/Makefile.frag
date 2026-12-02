@@ -282,32 +282,34 @@ tests/test_txn.o: EXTRA_CFLAGS += -DNR_VERSION="\"$(AGENT_VERSION)\""
 tests/test_txn.o: ../VERSION
 
 #
-# The embed library bundles its own copy of PCRE, which collides with the PCRE
-# the agent and axiom are built against (multiple definition errors, or the
-# wrong copy silently winning). For the unit tests only, link against a copy
-# of a static embed library with its bundled pcre2 objects removed, so that the
-# PCRE in $(TEST_NEWRELIC_SHARED_LIBADD) is the only one. A shared embed
-# library can't be stripped and is used as is.
+# The embed library bundles its own copy of PCRE. PHP renames the public API
+# (php_pcre2_*) but not the internal helpers and tables (_pcre2_*), so those
+# collide with the PCRE the agent and axiom link against (multiple definition
+# errors). PHP's own objects need their bundled copy, so libphp is left alone.
+# Instead, for the unit tests only, link a copy of the static PCRE archive in
+# which every global symbol that libphp also defines is renamed. No symbol
+# list is maintained by hand: the set is the intersection computed by nm.
 #
-TEST_PHP_EMBED_LIBRARY := $(PHP_EMBED_LIBRARY)
-ifneq (,$(filter %.a,$(PHP_EMBED_LIBRARY)))
-TEST_PHP_EMBED_LIBRARY := tests/libphp-nopcre.a
+TEST_PCRE_ARCHIVE_NAME := libpcre2-8.a
+TEST_PCRE_ARCHIVE := $(firstword $(wildcard $(addsuffix /$(TEST_PCRE_ARCHIVE_NAME),$(patsubst -L%,%,$(filter -L%,$(NEWRELIC_SHARED_LIBADD) $(LDFLAGS))))))
+ifneq (,$(and $(filter %.a,$(PHP_EMBED_LIBRARY)),$(filter -l:$(TEST_PCRE_ARCHIVE_NAME),$(TEST_NEWRELIC_SHARED_LIBADD)),$(TEST_PCRE_ARCHIVE)))
+TEST_PCRE_RENAMED := tests/libpcre2-8-nr.a
+TEST_NEWRELIC_SHARED_LIBADD := $(patsubst -l:$(TEST_PCRE_ARCHIVE_NAME),$(TEST_PCRE_RENAMED),$(TEST_NEWRELIC_SHARED_LIBADD))
 
-$(TEST_PHP_EMBED_LIBRARY): $(PHP_EMBED_LIBRARY)
-	cp $< $@
+$(TEST_PCRE_RENAMED): $(TEST_PCRE_ARCHIVE) $(PHP_EMBED_LIBRARY)
+	nm -g --defined-only $(PHP_EMBED_LIBRARY) | awk 'NF == 3 { print $$3 }' | sort -u > $@.php
+	nm -g --defined-only $(TEST_PCRE_ARCHIVE) | awk 'NF == 3 { print $$3 }' | sort -u > $@.pcre
+	comm -12 $@.php $@.pcre | awk '{ print $$1 " nrtest_" $$1 }' > $@.map
+	cp $(TEST_PCRE_ARCHIVE) $@
 	chmod u+w $@
-	@# Select members by the symbols they define, not by file name: any object
-	@# that defines a (_)pcre2_* symbol is part of the bundled PCRE.
-	members="`nm -A -g --defined-only $@ 2>/dev/null | \
-	  awk '$$NF ~ /^_{1,2}pcre2_/ { split($$1, a, ":"); print a[2] }' | sort -u`"; \
-	if [ -n "$$members" ]; then $(AR) d $@ $$members; fi
-	ranlib $@
+	objcopy --redefine-syms=$@.map $@
+	rm -f $@.php $@.pcre $@.map
 endif
 
 #
 # Used when linking test binaries.
 #
-TEST_LIBS := $(TEST_PHP_EMBED_LIBRARY) $(shell $(PHP_CONFIG) --libs)
+TEST_LIBS := $(PHP_EMBED_LIBRARY) $(shell $(PHP_CONFIG) --libs)
 TEST_LDFLAGS := $(shell $(PHP_CONFIG) --ldflags) $(EXPORT_DYNAMIC)
 TEST_LDFLAGS += $(USER_LDFLAGS)
 CROSS_AGENT_DIR := $(CURDIR)/../axiom/tests/cross_agent_tests
@@ -324,8 +326,8 @@ tests/%.o: tests/%.c
 #
 # Implicit rule to build test binaries.
 #
-tests/test_%: tests/test_%.o $(TLIB_OBJS) $(PHP_MODULES) $(TEST_PHP_EMBED_LIBRARY)
-	$(CC) -o $@ $(LDFLAGS) $(TEST_LDFLAGS) $< $(TEST_PHP_EMBED_LIBRARY) $(TLIB_OBJS) $(wildcard .libs/*.o) $(LIBS) $(EXTRA_LIBS) $(TEST_LIBS) $(TEST_NEWRELIC_SHARED_LIBADD)
+tests/test_%: tests/test_%.o $(TLIB_OBJS) $(PHP_MODULES) $(TEST_PCRE_RENAMED)
+	$(CC) -o $@ $(LDFLAGS) $(TEST_LDFLAGS) $< $(PHP_EMBED_LIBRARY) $(TLIB_OBJS) $(wildcard .libs/*.o) $(LIBS) $(EXTRA_LIBS) $(TEST_LIBS) $(TEST_NEWRELIC_SHARED_LIBADD)
 
 #
 # Secondary declaration to prevent the intermediate .o files from being
@@ -351,6 +353,6 @@ tests/test_%: tests/test_%.o $(TLIB_OBJS) $(PHP_MODULES) $(TEST_PHP_EMBED_LIBRAR
 # directory structure. We've never supported (or done) that anyway, but now it
 # really won't work.
 #
-OVERALL_TARGET := $(TEST_BINARIES) tests/*.o tests/*.d tests/libphp-nopcre.a
+OVERALL_TARGET := $(TEST_BINARIES) tests/*.o tests/*.d tests/libpcre2-8-nr.a*
 
 # vim: set noet ts=2 sw=2:
