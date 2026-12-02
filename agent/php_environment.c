@@ -532,7 +532,7 @@ char* nr_php_parse_v2_docker_id(const char* cgroup_fname) {
   }
 
   // compile regex to extract target string from file line
-  line_regex = nr_regex_create("/docker/containers/([a-fA-F0-9]{64})/", 0, 0);
+  line_regex = nr_regex_create("/docker/containers/([a-fA-F0-9]{64})/", 0);
 
   if (NULL == line_regex) {
     nrl_error(NRL_AGENT, "%s: Error: line regex creation failed", __func__);

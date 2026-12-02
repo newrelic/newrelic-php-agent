@@ -9,7 +9,67 @@
 
 ARG PHP_VER
 
-FROM php:${PHP_VER:-8.5}-bookworm
+FROM php:${PHP_VER}-trixie AS php-gnu-libpcre
+
+ARG PCRE_VERSION=10.49
+ARG PCRE_SHA256="53c156e1ba416a20da8e65395daa132da0d80e76910424caca3fcdae7831d384 *pcre2-${PCRE_VERSION}.tar.bz2"
+ARG PCRE_SOURCE="https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE_VERSION}/pcre2-${PCRE_VERSION}.tar.bz2"
+ARG PCRE_BUILD_ROOT="/build"
+ARG PCRE_SOURCE_DIR="$PCRE_BUILD_ROOT/src"
+ARG PCRE_BUILD_DIR="$PCRE_BUILD_ROOT/build"
+ARG PCRE_INSTALL_ROOT="/usr/local"
+ARG PCRE_TARGET_FILE=pcre2-${PCRE_VERSION}.tar.bz2
+
+# filesystem layout for libpcre build
+# /build/src                       location for downloaded and extracted source code
+# /build/src/pcre-${PCRE_VERSION}  extraacted source code
+
+# provision to be able to build libpcre
+RUN export DEBIAN_FRONTEND=noninteractive && \
+ apt-get update && \
+ apt-get install -y --no-install-recommends \
+ # build essentials:
+ build-essential \
+ # tools required to download source package:
+ curl openssl
+
+# grab PCRE source
+WORKDIR ${PCRE_SOURCE_DIR}
+RUN curl -L -f -o $PCRE_TARGET_FILE "$PCRE_SOURCE" || die "pcre download failed"
+
+# verify source
+RUN openssl dgst -sha256 -r $PCRE_TARGET_FILE > /tmp/pcre-sha256 && \
+  echo "${PCRE_SHA256}" >> /tmp/dist-sha256 && \
+  cmp -s /tmp/pcre-sha256 /tmp/dist-sha256 || die "sha256 for pcre source failed!"
+
+# extract
+RUN mkdir $PCRE_BUILD_DIR && bzip2 -dc "$PCRE_TARGET_FILE" | tar -C $PCRE_BUILD_DIR -xf-
+
+# configure pcre
+WORKDIR $PCRE_BUILD_DIR/pcre2-${PCRE_VERSION}
+RUN ./configure \
+      --prefix=$PCRE_INSTALL_ROOT \
+      --disable-dependency-tracking \
+      --disable-jit \
+      --enable-shared \
+      --enable-static \
+      --enable-unicode \
+      --enable-newline-is-anycrlf \
+      --with-pic \
+      CFLAGS='-fPIC -DPIC' \
+      CXXFLAGS='-fPIC -DPIC'
+
+#build libpcre
+RUN make -j || return 1
+
+# install libpcre
+# interesting artifacts to copy to other images
+# /usr/local/lib/libpcre*                     libpcre shared and static libraries
+# /usr/local/lib/pkgconfig/libpcre*           libpcre pkgconfig files
+# /usr/local/include/pcre*                    libpcre include files
+RUN make install || return 1
+
+FROM php:${PHP_VER:-8.5}-trixie
 
 RUN docker-php-source extract
 
@@ -30,7 +90,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Other useful developer tools:
     vim lcov gdb strace ccache procps psmisc curl wget bzip2 zip unzip perl sqlite3 openssl \
 # Other build dependencies:
-    argon2 \
     automake \
     autotools-dev \
     dnsutils \
@@ -39,11 +98,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libc6 libc6-dev libc6-dbg \
     libcurl4-openssl-dev \
     libedit-dev \
-    libghc-argon2-dev \
     libgtest-dev \
     libmcrypt-dev \
     libonig-dev \
-    libpcre3 libpcre3-dev \
 # 8T protobuf code in axiom depends on libprotobuf-c library
     libprotobuf-c-dev \
     libreadline-dev \
@@ -70,11 +127,19 @@ RUN docker-php-ext-install pgsql
 COPY --from=golang:1.27.4 /usr/local/go /usr/local/go
 ENV PATH /usr/local/go/bin:$PATH
 
+# copy libpcre from php-gnu-libpcre layer
+# PCRE library is needed by axiom/util_regex
+COPY --from=php-gnu-libpcre /usr/local/lib /usr/local/lib/
+COPY --from=php-gnu-libpcre /usr/local/include /usr/local/include/
+ENV PCRE_STATIC=yes
+
 #
-# If the debian version is buster, don't install python-dev-is-python3
+# argon2 is required to build PHP
 #
-RUN if [ -z "$(grep '^10\.' /etc/debian_version)" ]; then \
-    apt-get install -y  --no-install-recommends python-dev-is-python3; \
+RUN if [ -n "$(grep '^13\.' /etc/debian_version)" ]; then \
+    apt-get install -y --no-install-recommends libargon2-dev; \
+    else \
+    apt-get install -y --no-install-recommends argon2 libghc-argon2-dev; \
     fi
 
 # install composer

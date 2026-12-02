@@ -20,13 +20,13 @@ static void test_regex_option_mapping_f(int pcre_option,
                                         const char* pcre_name,
                                         const char* nr_name) {
   char* message = NULL;
-  unsigned long options = 0;
-  nr_regex_t* regex = nr_regex_create(".", nr_option, 0);
+  uint32_t options = 0;
+  nr_regex_t* regex = nr_regex_create(".", nr_option);
 
   message = nr_formatf("%s <=> %s", pcre_name, nr_name);
-  pcre_fullinfo(regex->code, regex->extra, PCRE_INFO_OPTIONS, (void*)&options);
+  pcre2_pattern_info(regex->code, PCRE2_INFO_ARGOPTIONS, &options);
 
-  tlib_pass_if_true(message, options & pcre_option, "options=%lu expected=%d",
+  tlib_pass_if_true(message, options & pcre_option, "options=%u expected=%d",
                     options, pcre_option);
 
   nr_free(message);
@@ -43,37 +43,35 @@ static void test_regex_create(void) {
   /*
    * Test : Bad parameters.
    */
-  tlib_pass_if_null("NULL pattern", nr_regex_create(NULL, 0, 0));
+  tlib_pass_if_null("NULL pattern", nr_regex_create(NULL, 0));
 
   /*
    * Test : Option mapping.
    */
-  test_regex_option_mapping(PCRE_ANCHORED, NR_REGEX_ANCHORED);
-  test_regex_option_mapping(PCRE_CASELESS, NR_REGEX_CASELESS);
-  test_regex_option_mapping(PCRE_DOLLAR_ENDONLY, NR_REGEX_DOLLAR_ENDONLY);
-  test_regex_option_mapping(PCRE_DOTALL, NR_REGEX_DOTALL);
-  test_regex_option_mapping(PCRE_MULTILINE, NR_REGEX_MULTILINE);
+  test_regex_option_mapping(PCRE2_ANCHORED, NR_REGEX_ANCHORED);
+  test_regex_option_mapping(PCRE2_CASELESS, NR_REGEX_CASELESS);
+  test_regex_option_mapping(PCRE2_DOLLAR_ENDONLY, NR_REGEX_DOLLAR_ENDONLY);
+  test_regex_option_mapping(PCRE2_DOTALL, NR_REGEX_DOTALL);
+  test_regex_option_mapping(PCRE2_MULTILINE, NR_REGEX_MULTILINE);
 
   /*
    * Test : Study.
    */
-  regex = nr_regex_create(".", 0, 0);
+  regex = nr_regex_create(".", 0);
   tlib_pass_if_not_null("no study", regex);
   tlib_pass_if_not_null("no study", regex->code);
-  tlib_pass_if_null("no study", regex->extra);
   tlib_pass_if_int_equal("no study", 0, regex->capture_count);
   nr_regex_destroy(&regex);
 
-  regex = nr_regex_create(".", 0, 1);
+  regex = nr_regex_create(".", 0);
   tlib_pass_if_not_null("study", regex);
   tlib_pass_if_not_null("study", regex->code);
-  tlib_pass_if_not_null("study", regex->extra);
   tlib_pass_if_int_equal("study", 0, regex->capture_count);
   nr_regex_destroy(&regex);
 }
 
 static void test_regex_destroy(void) {
-  nr_regex_t* regex = nr_regex_create(".", 0, 1);
+  nr_regex_t* regex = nr_regex_create(".", 0);
   nr_regex_t* regex_null = NULL;
 
   /*
@@ -86,7 +84,7 @@ static void test_regex_destroy(void) {
 }
 
 static void test_regex_match(void) {
-  nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0, 1);
+  nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0);
 
   /*
    * Test : Bad parameters.
@@ -109,7 +107,7 @@ static void test_regex_match(void) {
 }
 
 static void test_regex_match_capture(void) {
-  nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0, 1);
+  nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0);
   nr_regex_substrings_t* ss = NULL;
   char* str = NULL;
 
@@ -142,7 +140,7 @@ static void test_regex_match_capture(void) {
    * Test : Matched with subpatterns.
    */
   nr_regex_destroy(&regex);
-  regex = nr_regex_create("^([a-z]+)-([0-9]+)$", 0, 0);
+  regex = nr_regex_create("^([a-z]+)-([0-9]+)$", 0);
   ss = nr_regex_match_capture(regex, NR_PSTR("foo-123"));
   tlib_pass_if_not_null("subpatterns", ss);
   tlib_pass_if_int_equal("subpatterns", 2, nr_regex_substrings_count(ss));
@@ -155,7 +153,7 @@ static void test_regex_match_capture(void) {
 }
 
 static void test_regex_substrings_create(void) {
-  nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0, 1);
+  nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0);
   nr_regex_substrings_t* ss;
 
   /*
@@ -173,7 +171,7 @@ static void test_regex_substrings_create(void) {
   tlib_pass_if_ptr_equal("0 count", regex->code, ss->code);
   tlib_pass_if_null("0 count", ss->subject);
   tlib_pass_if_int_equal("0 count", 0, ss->capture_count);
-  tlib_pass_if_int_equal("0 count", 3, ss->ovector_size);
+  tlib_pass_if_int_equal("0 count", 2, ss->ovector_size);
   tlib_pass_if_not_null("0 count", ss->ovector);
   nr_regex_substrings_destroy(&ss);
 
@@ -182,7 +180,7 @@ static void test_regex_substrings_create(void) {
   tlib_pass_if_ptr_equal("1 count", regex->code, ss->code);
   tlib_pass_if_null("1 count", ss->subject);
   tlib_pass_if_int_equal("1 count", 1, ss->capture_count);
-  tlib_pass_if_int_equal("1 count", 6, ss->ovector_size);
+  tlib_pass_if_int_equal("1 count", 4, ss->ovector_size);
   tlib_pass_if_not_null("1 count", ss->ovector);
   nr_regex_substrings_destroy(&ss);
 
@@ -190,7 +188,7 @@ static void test_regex_substrings_create(void) {
 }
 
 static void test_regex_substrings_destroy(void) {
-  nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0, 1);
+  nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0);
   nr_regex_substrings_t* ss = nr_regex_substrings_create(regex->code, 1);
   nr_regex_substrings_t* ss_null = NULL;
 
@@ -206,7 +204,7 @@ static void test_regex_substrings_destroy(void) {
 }
 
 static void test_regex_substrings_count(void) {
-  nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0, 1);
+  nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0);
   nr_regex_substrings_t* ss = nr_regex_substrings_create(regex->code, 1);
 
   /*
@@ -224,7 +222,7 @@ static void test_regex_substrings_count(void) {
 }
 
 static void test_regex_substrings_get(void) {
-  nr_regex_t* regex = nr_regex_create("^([a-z]+)-([0-9]+)$", 0, 0);
+  nr_regex_t* regex = nr_regex_create("^([a-z]+)-([0-9]+)$", 0);
   nr_regex_substrings_t* ss = nr_regex_match_capture(regex, NR_PSTR("foo-123"));
   char* str;
 
@@ -252,7 +250,7 @@ static void test_regex_substrings_get(void) {
 
 static void test_regex_substrings_get_named(void) {
   nr_regex_t* regex = nr_regex_create(
-      "^(?P<alpha>[a-z]+)-(?P<digits>[0-9]+)|(<?P<more_alpha>[a-z]+)$", 0, 0);
+      "^(?P<alpha>[a-z]+)-(?P<digits>[0-9]+)|(<?P<more_alpha>[a-z]+)$", 0);
   nr_regex_substrings_t* ss = nr_regex_match_capture(regex, NR_PSTR("foo-123"));
   char* str;
 
@@ -285,7 +283,7 @@ static void test_regex_substrings_get_named(void) {
 
 static void test_regex_substrings_get_offsets(void) {
   int offsets[2] = {-1, -1};
-  nr_regex_t* regex = nr_regex_create("^([a-z]+)-([0-9]+)$", 0, 0);
+  nr_regex_t* regex = nr_regex_create("^([a-z]+)-([0-9]+)$", 0);
   nr_regex_substrings_t* ss = nr_regex_match_capture(regex, NR_PSTR("foo-123"));
 
   /*
@@ -408,6 +406,23 @@ static void test_regex_add_quoted_to_buffer(void) {
   nr_buffer_destroy(&buf);
 }
 
+static void test_regex_jit_compile(void) {
+  const char* pattern = "^[0-9]+$";
+  int err_code = 0;
+  nr_regex_t* regex;
+
+  regex = nr_regex_create(pattern, 0);
+
+  /*
+   * Test : Don't allow JIT compiled PCRE
+   */
+  err_code = pcre2_jit_compile(regex->code, PCRE2_JIT_COMPLETE);
+
+  tlib_pass_if_int_equal("jit not enabled", err_code,
+                         PCRE2_ERROR_JIT_BADOPTION);
+  nr_regex_destroy(&regex);
+}
+
 tlib_parallel_info_t parallel_info = {.suggested_nthreads = 2, .state_size = 0};
 
 void test_main(void* p NRUNUSED) {
@@ -423,4 +438,5 @@ void test_main(void* p NRUNUSED) {
   test_regex_substrings_get_offsets();
   test_regex_quote();
   test_regex_add_quoted_to_buffer();
+  test_regex_jit_compile();
 }
