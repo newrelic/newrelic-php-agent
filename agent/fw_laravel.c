@@ -431,29 +431,6 @@ NR_PHP_WRAPPER(nr_laravel_middleware_handle) {
 NR_PHP_WRAPPER_END
 
 /*
- * Purpose : Whether an exception is the one that exit() and dd() throw to
- *           unwind the stack (PHP 8.0+), or the one PHP throws into a
- *           suspended Fiber that is being destroyed, to unwind it (PHP 8.1+).
- *           Neither is an error.
- */
-static bool nr_laravel_is_exit_exception(zend_object* exception) {
-  if (NULL == exception) {
-    return false;
-  }
-#if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
-  if (zend_is_unwind_exit(exception)) {
-    return true;
-  }
-#endif
-#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP 8.1+ */
-  if (zend_is_graceful_exit(exception)) {
-    return true;
-  }
-#endif
-  return false;
-}
-
-/*
  * Purpose : Resolve a key from the Application container, catching any
  *           exception the container throws, except exit().
  *
@@ -498,7 +475,7 @@ static zval* nr_laravel_resolve(zval* app, const char* key, bool* threw) {
 
   nr_php_zval_free(&retval);
 
-  if (nr_laravel_is_exit_exception(EG(exception))) {
+  if (nr_php_is_exit_exception(EG(exception))) {
     nrl_debug(NRL_FRAMEWORK, "%s: resolving %s exited", __func__, key);
     return NULL;
   }
@@ -534,7 +511,7 @@ static bool nr_laravel_wrap_middleware(zval* app) {
   kernel
       = nr_laravel_resolve(app, "Illuminate\\Contracts\\Http\\Kernel", &threw);
   if (0 == nr_php_is_zval_valid_object(kernel)) {
-    if (!threw && !nr_laravel_is_exit_exception(EG(exception))) {
+    if (!threw && !nr_php_is_exit_exception(EG(exception))) {
       nrl_debug(NRL_FRAMEWORK, "%s: cannot get HTTP kernel", __func__);
     }
     goto leave;
@@ -672,7 +649,7 @@ static void nr_laravel_instrument_application(zval* app) {
    * code may run here.
    */
   if (!NRINI(ignore_framework_error_exception_handler)
-      && !nr_laravel_is_exit_exception(EG(exception))) {
+      && !nr_php_is_exit_exception(EG(exception))) {
     exception_handler = nr_laravel_resolve(
         app, "Illuminate\\Contracts\\Debug\\ExceptionHandler", &handler_threw);
     if (nr_php_is_zval_valid_object(exception_handler)) {
@@ -683,7 +660,7 @@ static void nr_laravel_instrument_application(zval* app) {
       nr_laravel_add_callback_method(Z_OBJCE_P(exception_handler),
                                      NR_PSTR("report"),
                                      nr_laravel_exception_report);
-    } else if (!handler_threw && !nr_laravel_is_exit_exception(EG(exception))) {
+    } else if (!handler_threw && !nr_php_is_exit_exception(EG(exception))) {
       nrl_debug(NRL_FRAMEWORK, "%s: cannot get exception handler", __func__);
     }
   }
@@ -811,7 +788,7 @@ NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
      * to be cancelled, and handle() serves the request. The flag stays set,
      * so later requests don't run the exiting lookup again.
      */
-    if (nr_laravel_is_exit_exception(EG(exception))) {
+    if (nr_php_is_exit_exception(EG(exception))) {
       nrl_debug(NRL_FRAMEWORK, "%s: cancelling exit() from a container lookup",
                 __func__);
       zend_clear_exception();

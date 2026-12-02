@@ -16,6 +16,8 @@
 #include "util_object.h"
 #include "util_strings.h"
 
+#include "zend_exceptions.h"
+
 tlib_parallel_info_t parallel_info
     = {.suggested_nthreads = -1, .state_size = 0};
 
@@ -742,6 +744,42 @@ static void test_error_cb_passes_dont_bail_through(TSRMLS_D) {
 }
 #endif /* PHP >= 8.0 */
 
+static void test_is_exit_exception(TSRMLS_D) {
+  zval* exception = NULL;
+#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP 8.1+ */
+  zend_object* exit_exception = NULL;
+#endif
+
+  tlib_php_request_start();
+
+  tlib_pass_if_false("NULL isn't an exit", nr_php_is_exit_exception(NULL),
+                     "expected false");
+
+  exception = tlib_php_request_eval_expr("new RuntimeException('boom')");
+  tlib_pass_if_false("an exception isn't an exit",
+                     nr_php_is_exit_exception(Z_OBJ_P(exception)),
+                     "expected false");
+  nr_php_zval_free(&exception);
+
+#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP 8.1+ */
+  /*
+   * PHP 8.0 has no API to create the exit() object outside a running
+   * function, so these run on 8.1+ only.
+   */
+  exit_exception = zend_create_unwind_exit();
+  tlib_pass_if_true("exit() is an exit",
+                    nr_php_is_exit_exception(exit_exception), "expected true");
+  OBJ_RELEASE(exit_exception);
+
+  exit_exception = zend_create_graceful_exit();
+  tlib_pass_if_true("a graceful exit is an exit",
+                    nr_php_is_exit_exception(exit_exception), "expected true");
+  OBJ_RELEASE(exit_exception);
+#endif
+
+  tlib_php_request_end();
+}
+
 void test_main(void* p NRUNUSED) {
   tlib_php_engine_create("" PTSRMLS_CC);
 
@@ -766,6 +804,7 @@ void test_main(void* p NRUNUSED) {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO
   test_error_cb_passes_dont_bail_through(TSRMLS_C);
 #endif
+  test_is_exit_exception(TSRMLS_C);
 
   tlib_php_engine_destroy(TSRMLS_C);
 }

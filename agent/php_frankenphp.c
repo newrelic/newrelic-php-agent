@@ -492,8 +492,7 @@ static void nr_php_frankenphp_request_handler_fcall_end(
 
   // exit() and a graceful exit leave the request handler as exceptions too,
   // but aren't errors.
-  if ((NULL != exception) && !zend_is_unwind_exit(exception)
-      && !zend_is_graceful_exit(exception)) {
+  if ((NULL != exception) && !nr_php_is_exit_exception(exception)) {
     nr_php_frankenphp_record_uncaught_exception(execute_data, exception);
   }
 }
