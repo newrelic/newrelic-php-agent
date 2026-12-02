@@ -440,7 +440,8 @@ NR_PHP_WRAPPER_END
  *              exit(). Left alone if it exited.
  *
  * Returns : The resolved value, which the caller must free with
- *           nr_php_zval_free(), or NULL if resolving it threw or exited.
+ *           nr_php_zval_free(), or NULL if resolving it threw or exited, or
+ *           offsetGet() couldn't be called.
  *
  * Note    : Resolving a key can throw, for example when a binding's
  *           dependency cannot reach its backend. nr_laravel_kernel_handle()
@@ -456,18 +457,13 @@ NR_PHP_WRAPPER_END
  *           nr_laravel_kernel_handle() does.
  */
 static zval* nr_laravel_resolve(zval* app, const char* key, bool* threw) {
-  zval* key_zv = NULL;
   zval* retval = NULL;
   zval exception;
   zval* message = NULL;
   bool has_message = false;
   zend_object* prior_exception = EG(exception);
 
-  key_zv = nr_php_zval_alloc();
-  nr_php_zval_str(key_zv, key);
-
-  retval = nr_php_call_user_func(app, "offsetGet", 1, &key_zv);
-  nr_php_zval_free(&key_zv);
+  retval = nr_php_call_offsetGet(app, key);
 
   if ((NULL == EG(exception)) || (EG(exception) == prior_exception)) {
     return retval;
