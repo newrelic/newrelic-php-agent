@@ -282,9 +282,32 @@ tests/test_txn.o: EXTRA_CFLAGS += -DNR_VERSION="\"$(AGENT_VERSION)\""
 tests/test_txn.o: ../VERSION
 
 #
+# The embed library bundles its own copy of PCRE, which collides with the PCRE
+# the agent and axiom are built against (multiple definition errors, or the
+# wrong copy silently winning). For the unit tests only, link against a copy
+# of a static embed library with its bundled pcre2 objects removed, so that the
+# PCRE in $(TEST_NEWRELIC_SHARED_LIBADD) is the only one. A shared embed
+# library can't be stripped and is used as is.
+#
+TEST_PHP_EMBED_LIBRARY := $(PHP_EMBED_LIBRARY)
+ifneq (,$(filter %.a,$(PHP_EMBED_LIBRARY)))
+TEST_PHP_EMBED_LIBRARY := tests/libphp-nopcre.a
+
+$(TEST_PHP_EMBED_LIBRARY): $(PHP_EMBED_LIBRARY)
+	cp $< $@
+	chmod u+w $@
+	@# Select members by the symbols they define, not by file name: any object
+	@# that defines a (_)pcre2_* symbol is part of the bundled PCRE.
+	members="`nm -A -g --defined-only $@ 2>/dev/null | \
+	  awk '$$NF ~ /^_{1,2}pcre2_/ { split($$1, a, ":"); print a[2] }' | sort -u`"; \
+	if [ -n "$$members" ]; then $(AR) d $@ $$members; fi
+	ranlib $@
+endif
+
+#
 # Used when linking test binaries.
 #
-TEST_LIBS := $(PHP_EMBED_LIBRARY) $(shell $(PHP_CONFIG) --libs)
+TEST_LIBS := $(TEST_PHP_EMBED_LIBRARY) $(shell $(PHP_CONFIG) --libs)
 TEST_LDFLAGS := $(shell $(PHP_CONFIG) --ldflags) $(EXPORT_DYNAMIC)
 TEST_LDFLAGS += $(USER_LDFLAGS)
 CROSS_AGENT_DIR := $(CURDIR)/../axiom/tests/cross_agent_tests
@@ -301,15 +324,8 @@ tests/%.o: tests/%.c
 #
 # Implicit rule to build test binaries.
 #
-#
-# $(TEST_NEWRELIC_SHARED_LIBADD) (which carries the PCRE we build axiom against)
-# is deliberately placed before $(PHP_EMBED_LIBRARY): the embed library bundles
-# its own copy of PCRE, and the linker only pulls archive members to satisfy
-# symbols that are still undefined. Listing our PCRE first makes the test
-# binaries use it instead of the copy bundled with PHP.
-#
-tests/test_%: tests/test_%.o $(TLIB_OBJS) $(PHP_MODULES)
-	$(CC) -o $@ $(LDFLAGS) $(TEST_LDFLAGS) $< $(TLIB_OBJS) $(wildcard .libs/*.o) $(TEST_NEWRELIC_SHARED_LIBADD) $(PHP_EMBED_LIBRARY) $(LIBS) $(EXTRA_LIBS) $(TEST_LIBS)
+tests/test_%: tests/test_%.o $(TLIB_OBJS) $(PHP_MODULES) $(TEST_PHP_EMBED_LIBRARY)
+	$(CC) -o $@ $(LDFLAGS) $(TEST_LDFLAGS) $< $(TEST_PHP_EMBED_LIBRARY) $(TLIB_OBJS) $(wildcard .libs/*.o) $(LIBS) $(EXTRA_LIBS) $(TEST_LIBS) $(TEST_NEWRELIC_SHARED_LIBADD)
 
 #
 # Secondary declaration to prevent the intermediate .o files from being
@@ -335,6 +351,6 @@ tests/test_%: tests/test_%.o $(TLIB_OBJS) $(PHP_MODULES)
 # directory structure. We've never supported (or done) that anyway, but now it
 # really won't work.
 #
-OVERALL_TARGET := $(TEST_BINARIES) tests/*.o tests/*.d
+OVERALL_TARGET := $(TEST_BINARIES) tests/*.o tests/*.d tests/libphp-nopcre.a
 
 # vim: set noet ts=2 sw=2:
