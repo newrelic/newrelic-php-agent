@@ -453,9 +453,11 @@ NR_PHP_WRAPPER_END
  *           constructor while debugging) must still end the request, as it
  *           would without the agent, so it is left pending, and *threw isn't
  *           set: an exit isn't a failure to retry. The caller must not run
- *           any more PHP code while it is pending, and must cancel it with
- *           zend_clear_exception() if PHP code is about to run, as
- *           nr_laravel_kernel_handle() does.
+ *           any more PHP code while it is pending. To run PHP code, the
+ *           caller must cancel the exit, as nr_laravel_kernel_handle() does:
+ *           clear it with zend_clear_exception(), and restore
+ *           EG(exit_status) to its value from before the lookup, since
+ *           exit(N) sets it before it throws.
  */
 static zval* nr_laravel_resolve(zval* app, const char* key, bool* threw) {
   zval* retval = NULL;

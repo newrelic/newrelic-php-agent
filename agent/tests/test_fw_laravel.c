@@ -110,8 +110,12 @@ static void test_cancelled_exit_leaves_exit_status_alone(void) {
   tlib_php_engine_create("");
   tlib_php_request_start();
 
-  /* FrankenPHP sets it to 0 before each worker script run. */
-  EG(exit_status) = 0;
+  /*
+   * FrankenPHP sets it to 0 before each worker script run, but an uncaught
+   * exception in an earlier request of the run leaves it at 255. Starting
+   * from 255 tells restoring the status apart from clearing it.
+   */
+  EG(exit_status) = 255;
 
   tlib_php_request_eval("require '" PHP_SCRIPTS_DIR
                         "/laravel/laravel_kernel_handle_resolve_exits.php';");
@@ -131,7 +135,7 @@ static void test_cancelled_exit_leaves_exit_status_alone(void) {
                              : "<not a string>");
   nr_php_zval_free(&value);
 
-  tlib_pass_if_int_equal("the cancelled exit left no exit status", 0,
+  tlib_pass_if_int_equal("the cancelled exit left the exit status alone", 255,
                          EG(exit_status));
 
   tlib_php_request_end();
