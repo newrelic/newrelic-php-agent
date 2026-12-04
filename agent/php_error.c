@@ -888,3 +888,16 @@ nr_status_t nr_php_error_record_exception_segment(nrtxn_t* txn,
 int nr_php_error_zval_is_exception(zval* zv TSRMLS_DC) {
   return nr_php_object_instanceof_class(zv, "Throwable" TSRMLS_CC);
 }
+
+bool nr_php_is_exit_exception(zend_object* exception) {
+  if (NULL == exception) {
+    return false;
+  }
+#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP 8.1+ */
+  return zend_is_unwind_exit(exception) || zend_is_graceful_exit(exception);
+#elif ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0 */
+  return zend_is_unwind_exit(exception);
+#else
+  return false;
+#endif
+}
