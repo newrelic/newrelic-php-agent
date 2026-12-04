@@ -788,6 +788,11 @@ NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
      * reassign Kernel::$app.
      */
     zval* app_ref = nr_php_zval_alloc();
+    /*
+     * exit() sets the exit status before it throws, and cancelling the exit
+     * leaves it set. Restored below with the cancel.
+     */
+    int exit_status = EG(exit_status);
 
     ZVAL_COPY(app_ref, app);
     nrl_verbosedebug(NRL_FRAMEWORK, "%s: wrapping booted application",
@@ -806,11 +811,17 @@ NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
      * after Application::boot(), where the exit ends the request, here it has
      * to be cancelled, and handle() serves the request. The flag stays set,
      * so later requests don't run the exiting lookup again.
+     *
+     * The exit's status goes with it. A dd() exits with 1, and FrankenPHP
+     * reads the status when the worker script ends: left set, it would count
+     * the worker's next clean stop as a crash. Under the CLI SAPI it would
+     * be the process's exit code.
      */
     if (nr_php_is_exit_exception(EG(exception))) {
       nrl_debug(NRL_FRAMEWORK, "%s: cancelling exit() from a container lookup",
                 __func__);
       zend_clear_exception();
+      EG(exit_status) = exit_status;
     }
   }
 

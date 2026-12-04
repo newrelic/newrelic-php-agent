@@ -96,11 +96,54 @@ static void test_exception_handler_hooks_on_base_methods_warm_worker(TSRMLS_D) {
   tlib_php_engine_destroy();
 }
 
+/*
+ * An application booted before the request, as in a long-running worker, is
+ * instrumented when Kernel::handle() runs. When resolving its exception
+ * handler exits, the agent cancels the exit so that handle() serves the
+ * request, and the exit's status must go with it: FrankenPHP reads
+ * EG(exit_status) when the worker script ends, and counts a worker that ends
+ * with a non-zero status as crashed.
+ */
+static void test_cancelled_exit_leaves_exit_status_alone(void) {
+  zval* value = NULL;
+
+  tlib_php_engine_create("");
+  tlib_php_request_start();
+
+  /* FrankenPHP sets it to 0 before each worker script run. */
+  EG(exit_status) = 0;
+
+  tlib_php_request_eval("require '" PHP_SCRIPTS_DIR
+                        "/laravel/laravel_kernel_handle_resolve_exits.php';");
+  tlib_pass_if_int_equal("framework detected", NR_FW_LARAVEL,
+                         NRPRG_SHARED(current_framework));
+
+  value = tlib_php_request_eval_expr("$app->exits");
+  tlib_pass_if_long_equal(
+      "the exception handler lookup exited once", 1,
+      (NULL != value && IS_LONG == Z_TYPE_P(value)) ? Z_LVAL_P(value) : -1);
+  nr_php_zval_free(&value);
+
+  value = tlib_php_request_eval_expr("$response");
+  tlib_pass_if_str_equal("Kernel::handle() served the request", "response",
+                         (NULL != value && IS_STRING == Z_TYPE_P(value))
+                             ? Z_STRVAL_P(value)
+                             : "<not a string>");
+  nr_php_zval_free(&value);
+
+  tlib_pass_if_int_equal("the cancelled exit left no exit status", 0,
+                         EG(exit_status));
+
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+
 #endif
 
 void test_main(void* p NRUNUSED) {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO
   test_exception_handler_hooks_on_inherited_methods_warm_worker();
   test_exception_handler_hooks_on_base_methods_warm_worker();
+  test_cancelled_exit_leaves_exit_status_alone();
 #endif /* PHP 8.0+ */
 }
