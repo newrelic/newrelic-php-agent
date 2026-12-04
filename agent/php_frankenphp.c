@@ -526,10 +526,15 @@ void nr_php_frankenphp_handle_request(INTERNAL_FUNCTION_PARAMETERS) {
   // ArgumentCountError, and a call that is going to throw doesn't end the
   // bootstrap: the script goes on after the exception, and what it records
   // belongs to the transaction that is open.
+  //
+  // The real function reports that a callable such as 'self::handle' is
+  // deprecated when it parses its argument, so resolving it here mustn't
+  // report that a second time.
   zend_parse_parameters_ex(ZEND_PARSE_PARAMS_QUIET, ZEND_NUM_ARGS(), "z",
                            &function);
   if (NULL != function
-      && zend_is_callable_ex(function, NULL, 0, NULL, &fcc, NULL)) {
+      && zend_is_callable_ex(function, NULL, IS_CALLABLE_SUPPRESS_DEPRECATIONS,
+                             NULL, &fcc, NULL)) {
     zf = fcc.function_handler;
   }
 
