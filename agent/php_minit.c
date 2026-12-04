@@ -15,6 +15,7 @@
 #include "php_environment.h"
 #include "php_error.h"
 #include "php_extension.h"
+#include "php_frankenphp_gate.h"
 #include "php_globals.h"
 #include "php_header.h"
 #include "php_hooks.h"
@@ -438,6 +439,67 @@ static void nr_php_populate_apache_process_globals(void) {
   }
 }
 
+static void nr_php_populate_cli_process_globals(void) {
+  /*
+   * The CLI SAPI reports its name as cli. The CLI Web server reports its name
+   * as cli-server.
+   */
+  if (0 == nr_strcmp(sapi_module.name, "cli")) {
+    NR_PHP_PROCESS_GLOBALS(cli) = 1;
+  }
+}
+
+#ifdef ZTS
+static void nr_php_populate_frankenphp_process_globals(void) {
+  /*
+   * FrankenPHP registers its module before the agent's MINIT runs. This runs
+   * at every MINIT, because MSHUTDOWN clears the process globals that this
+   * fills (nr_php_global_destroy), so a MINIT that follows an MSHUTDOWN starts
+   * from empty ones. FrankenPHP runs MSHUTDOWN only once Shutdown() has drained
+   * every PHP thread, and MINIT runs again on a later Init():
+   * https://github.com/php/frankenphp/blob/v1.11.2/frankenphp.go#L356-L383
+   * https://github.com/php/frankenphp/blob/v1.11.2/phpmainthread.go#L81-L106
+   * https://github.com/php/frankenphp/blob/v1.11.2/phpmainthread.go#L147-L156
+   * From v1.12.5 rebootAllThreads(), which opcache_reset() and a worker
+   * restart (from the admin API or the file watcher) call, shuts the main
+   * thread down and starts a new one, so MSHUTDOWN and MINIT run then too. It
+   * first waits until every PHP thread has stopped:
+   * https://github.com/php/frankenphp/blob/v1.13.6/phpmainthread.go#L162-L214
+   * https://github.com/php/frankenphp/blob/v1.13.6/frankenphp.c#L2177-L2182
+   * Either way no thread reads the process globals while they are cleared and
+   * filled.
+   */
+  const zend_module_entry* fp
+      = (const zend_module_entry*)zend_hash_str_find_ptr(&module_registry,
+                                                         NR_PSTR("frankenphp"));
+
+  nr_php_frankenphp_set_process_info(sapi_module.name,
+                                     NULL != fp ? fp->version : NULL);
+}
+#endif
+
+static void nr_php_populate_sapi_process_globals(void) {
+  nr_php_populate_apache_process_globals();
+  nr_php_populate_cli_process_globals();
+#ifdef ZTS
+  nr_php_populate_frankenphp_process_globals();
+#endif
+}
+
+static bool nr_php_process_may_fork(void) {
+  if (NR_PHP_PROCESS_GLOBALS(cli)) {
+    return false;
+  }
+
+#ifdef ZTS
+  if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
+    return false;
+  }
+#endif
+
+  return true;
+}
+
 static char* nr_php_get_php_version_number(TSRMLS_D) {
   char* version = 0;
   zval* php_ver = nr_php_get_constant("PHP_VERSION" TSRMLS_CC);
@@ -481,15 +543,8 @@ PHP_MINIT_FUNCTION(newrelic) {
       = nr_php_check_for_upgrade_license_key();
   NR_PHP_PROCESS_GLOBALS(high_security) = 0;
   NR_PHP_PROCESS_GLOBALS(preload_framework_library_detection) = 1;
-  nr_php_populate_apache_process_globals();
+  nr_php_populate_sapi_process_globals();
   nr_php_api_distributed_trace_register_userland_class(TSRMLS_C);
-  /*
-   * The CLI SAPI reports its name as cli. The CLI Web server reports its name
-   * as cli-server.
-   */
-  if (0 == nr_strcmp(sapi_module.name, "cli")) {
-    NR_PHP_PROCESS_GLOBALS(cli) = 1;
-  }
 
   /*
    * As of 01Jan2014, we don't even try to support Apache threaded mpm.
@@ -673,8 +728,10 @@ PHP_MINIT_FUNCTION(newrelic) {
    * If this is a web server master process (eg Apache mod_php), it may
    * fork worker processes.  In order to prevent sharing of the daemon
    * connection fd, we want to close the connection before the fork.
-   * If the process is not going to fork (eg CLI), then closing the connection
-   * would necessitate another connect (which is quite costly using TCP).
+   * If the process is not going to fork (eg CLI, FrankenPHP), keep the
+   * connection: the socket is non-blocking, so over TCP a new connect
+   * returns EINPROGRESS and the first transaction would be dropped for
+   * having no daemon connection.
    *
    * Previously, an atfork handler was registered in order to close
    * the connection only if a fork occurred.  However, this was problematic
@@ -682,7 +739,7 @@ PHP_MINIT_FUNCTION(newrelic) {
    * atfork handler function pointer referenced extension code which could be
    * removed by Apache.
    */
-  if (0 == NR_PHP_PROCESS_GLOBALS(cli)) {
+  if (nr_php_process_may_fork()) {
     nr_agent_close_daemon_connection();
   }
 

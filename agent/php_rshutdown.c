@@ -10,6 +10,7 @@
 #include "php_curl_md.h"
 #include "php_error.h"
 #include "php_fibers.h"
+#include "php_frankenphp.h"
 #include "php_globals.h"
 #include "php_user_instrument.h"
 #include "php_user_instrument_wraprec_hashmap.h"
@@ -69,6 +70,9 @@ PHP_RSHUTDOWN_FUNCTION(newrelic) {
   nr_guzzle4_rshutdown(TSRMLS_C);
   nr_curl_rshutdown(TSRMLS_C);
   nr_php_mysqli_rshutdown();
+#ifdef ZTS
+  nr_php_frankenphp_rshutdown();
+#endif
 
   nrl_verbosedebug(NRL_INIT, "RSHUTDOWN processing done");
 
@@ -191,6 +195,7 @@ int nr_php_post_deactivate(void) {
   NRPRG_SHARED(cufa_callback) = NULL;
 
   NRPRG_SHARED(current_framework) = NR_FW_UNSET;
+  NRPRG_SHARED(laravel_app_instrumented) = false;
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO \
     && !defined OVERWRITE_ZEND_EXECUTE_DATA
   NRPRG_CTX(drupal_http_request_segment) = NULL;

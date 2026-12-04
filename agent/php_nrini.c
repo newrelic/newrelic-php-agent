@@ -4,6 +4,7 @@
  */
 #include "php_agent.h"
 #include "php_execute.h"
+#include "php_frankenphp_gate.h"
 #include "php_globals.h"
 #include "php_hash.h"
 #include "php_internal_instrument.h"
@@ -1742,6 +1743,76 @@ static PHP_INI_MH(nr_framework_mh) {
 
 #ifdef ZTS
 /*
+ * newrelic.frankenphp.worker_mode is "auto", "force" or "off", in any case.
+ * "on", "1", "true" and "yes" are read as auto, and "false", "no", "none",
+ * "null", "0" and an empty value as off.
+ *
+ * PHP's INI parser rewrites an unquoted on, yes or true to "1", and an
+ * unquoted off, no, false, none or null to an empty string, before the handler
+ * runs. A quoted value reaches the handler as written, so the handler matches
+ * the words too, and a quoted value means what the unquoted one does. It
+ * can't tell "off" from an unquoted off, and takes an empty value for off, as
+ * nr_recordsql_mh takes an empty value for off. Mapping the empty value to
+ * auto instead would leave worker mode recording for an administrator who
+ * turned it off. For the same reason "0", which is what the parser hands over
+ * for 0, quoted or not, is off too.
+ *
+ * "on" isn't allowed to mean force: a boolean-looking value would then opt
+ * into versions the agent doesn't support without saying so. It is read as
+ * auto, which the agent logs once per MINIT. The handler can't tell an
+ * unquoted on from an unquoted yes or true, which all arrive as "1", so the
+ * log names them all.
+ *
+ * Any other value is refused, with a warning in the agent log. PHP then gives
+ * the setting its default, auto, so worker mode keeps recording.
+ */
+static PHP_INI_MH(nr_frankenphp_worker_mode_mh) {
+  nriniuint_t* p;
+  nr_php_frankenphp_setting_t val;
+  char* base = (char*)ts_resource(*((int*)mh_arg2));
+
+  p = (nriniuint_t*)(base + (size_t)mh_arg1);
+
+  (void)mh_arg3;
+  NR_UNUSED_TSRMLS;
+
+  if (0 == NEW_VALUE_LEN || 0 == nr_strcmp(NEW_VALUE, "0")
+      || 0 == nr_stricmp(NEW_VALUE, "off")
+      || 0 == nr_stricmp(NEW_VALUE, "false") || 0 == nr_stricmp(NEW_VALUE, "no")
+      || 0 == nr_stricmp(NEW_VALUE, "none")
+      || 0 == nr_stricmp(NEW_VALUE, "null")) {
+    val = NR_PHP_FRANKENPHP_SETTING_OFF;
+  } else if (0 == nr_stricmp(NEW_VALUE, "auto")) {
+    val = NR_PHP_FRANKENPHP_SETTING_AUTO;
+  } else if (0 == nr_stricmp(NEW_VALUE, "force")) {
+    val = NR_PHP_FRANKENPHP_SETTING_FORCE;
+  } else if (0 == nr_strcmp(NEW_VALUE, "1") || 0 == nr_stricmp(NEW_VALUE, "on")
+             || 0 == nr_stricmp(NEW_VALUE, "true")
+             || 0 == nr_stricmp(NEW_VALUE, "yes")) {
+    val = NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON;
+  } else {
+    /*
+     * The log file and level come before this setting in the INI table, so
+     * both are set when PHP first runs the handler at startup. The per-thread
+     * runs that follow would log the same value once for each thread.
+     */
+    if (!NR_INI_STARTUP_REFRESH(stage)) {
+      nrl_warning(NRL_INIT,
+                  "Invalid " NR_PHP_FRANKENPHP_INI_WORKER_MODE
+                  " value " NRP_FMT "; using \"auto\" instead.",
+                  NRP_CONFIG(NEW_VALUE));
+    }
+    p->where = 0;
+    return FAILURE;
+  }
+
+  p->value = (zend_uint)val;
+  p->where = stage;
+
+  return SUCCESS;
+}
+
+/*
  * ZTS MINIT callbacks for INI wraprec creation. These match the foreach_fn_t
  * signature and route to the INI hashmap instead of the per-request hashmap.
  */
@@ -2505,6 +2576,17 @@ STD_PHP_INI_ENTRY_EX("newrelic.framework",
                      zend_newrelic_globals,
                      newrelic_globals,
                      nr_framework_dh)
+
+#ifdef ZTS
+STD_PHP_INI_ENTRY_EX(NR_PHP_FRANKENPHP_INI_WORKER_MODE,
+                     "auto",
+                     NR_PHP_SYSTEM,
+                     nr_frankenphp_worker_mode_mh,
+                     ini.frankenphp_worker_mode,
+                     zend_newrelic_globals,
+                     newrelic_globals,
+                     0)
+#endif /* ZTS */
 
 /* DEPRECATED */
 STD_PHP_INI_ENTRY_EX("newrelic.cross_application_tracer.enabled",

@@ -8,6 +8,8 @@
 #ifndef PHP_ERROR_HDR
 #define PHP_ERROR_HDR
 
+#include <stdbool.h>
+
 #include "zend.h"
 
 /*
@@ -174,6 +176,19 @@ extern nr_status_t nr_php_error_record_exception_segment(nrtxn_t* txn,
  * Returns : Non-zero if the zval is an exception; zero otherwise.
  */
 extern int nr_php_error_zval_is_exception(zval* zv TSRMLS_DC);
+
+/*
+ * Purpose : Check if an exception object is the one that exit() throws to
+ *           unwind the stack (PHP 8.0+), or the one PHP throws into a
+ *           suspended Fiber that is being destroyed, to unwind it (PHP 8.1+).
+ *           Neither is an error.
+ *
+ * Params  : 1. The exception object, which may be NULL.
+ *
+ * Returns : true if it is either; false otherwise, and always on PHP < 8.0,
+ *           where exit() bails out instead of throwing.
+ */
+extern bool nr_php_is_exit_exception(zend_object* exception);
 
 /*
  * Purpose : Set the user callback that names error groups, replacing any

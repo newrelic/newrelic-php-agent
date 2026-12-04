@@ -8,6 +8,8 @@
 #include "php_api_distributed_trace.h"
 #include "php_autorum.h"
 #include "php_execute.h"
+#include "php_frankenphp.h"
+#include "php_frankenphp_gate.h"
 #include "php_globals.h"
 #include "php_hash.h"
 #include "php_header.h"
@@ -901,6 +903,41 @@ void nr_php_txn_populate_app_info_identity(nr_app_info_t* info,
   info->trace_observer_port = NRINI(trace_observer_port);
 }
 
+/*
+ * Joins the trace of the caller that the request headers in $_SERVER name:
+ * the distributed tracing payload, or with distributed tracing off, the CAT
+ * headers.
+ */
+static void nr_php_txn_accept_inbound_trace(nrtxn_t* txn) {
+  if (txn->options.distributed_tracing_enabled) {
+    char* nr_payload = nr_php_get_request_header("HTTP_NEWRELIC");
+    char* traceparent = nr_php_get_request_header("HTTP_TRACEPARENT");
+    char* tracestate = nr_php_get_request_header("HTTP_TRACESTATE");
+
+    nr_hashmap_t* header_map = nr_header_create_distributed_trace_map(
+        nr_payload, traceparent, tracestate);
+    nr_php_api_accept_distributed_trace_payload_httpsafe(txn, header_map,
+                                                         "HTTP");
+
+    nr_hashmap_destroy(&header_map);
+    nr_free(nr_payload);
+    nr_free(traceparent);
+    nr_free(tracestate);
+  } else if (txn->options.cross_process_enabled) {
+    char* x_newrelic_id = NULL;
+    char* x_newrelic_transaction = NULL;
+
+    x_newrelic_id = nr_php_get_request_header("HTTP_X_NEWRELIC_ID");
+    x_newrelic_transaction
+        = nr_php_get_request_header("HTTP_X_NEWRELIC_TRANSACTION");
+
+    (void)nr_header_set_cat_txn(txn, x_newrelic_id, x_newrelic_transaction);
+
+    nr_free(x_newrelic_id);
+    nr_free(x_newrelic_transaction);
+  }
+}
+
 nr_status_t nr_php_txn_begin(const char* appnames,
                              const char* license TSRMLS_DC) {
   nrtxnopt_t opts;
@@ -909,6 +946,7 @@ nr_status_t nr_php_txn_begin(const char* appnames,
   nr_attribute_config_t* attribute_config;
   nr_app_info_t info;
   bool is_cli = (0 != NR_PHP_PROCESS_GLOBALS(cli));
+  bool inherits_request_headers = true;
 
   if ((0 == NR_PHP_PROCESS_GLOBALS(enabled)) || (0 == NRINI(enabled))) {
     return NR_FAILURE;
@@ -919,6 +957,23 @@ nr_status_t nr_php_txn_begin(const char* appnames,
    * started or not.
    */
   memset(&NRPRG(txn_globals), 0, sizeof(NRPRG(txn_globals)));
+
+#ifdef ZTS
+  /*
+   * On a FrankenPHP worker thread, no transaction may begin under off, nor
+   * during a worker request on an unsupported version.
+   * newrelic_set_appname() and newrelic_start_transaction() begin one even
+   * when none is open, so this is where it has to be refused, rather than
+   * discarded later.
+   */
+  if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)
+      && nr_php_frankenphp_txn_begin_refused()) {
+    nrl_verbosedebug(NRL_TXN,
+                     "not beginning a transaction on a FrankenPHP worker "
+                     "thread whose worker mode isn't instrumented");
+    return NR_FAILURE;
+  }
+#endif
 
 #if ZEND_MODULE_API_NO < ZEND_7_4_X_API_NO
   /* For PHP 7.4+ user instrumentation is reset at rshutdown. */
@@ -1085,6 +1140,20 @@ nr_status_t nr_php_txn_begin(const char* appnames,
     nr_txn_set_as_background_job(NRPRG(txn), "CLI SAPI");
   }
 
+#ifdef ZTS
+  /*
+   * A FrankenPHP worker thread outside a worker request records no HTTP
+   * request. This has to come after the queue start is taken from
+   * X-Request-Start above, which it drops, and before the auto-RUM check
+   * below, which reads the background status. After a request its $_SERVER
+   * still holds the last request's inbound headers, which it mustn't take.
+   * The bootstrap is covered too, and has no inbound headers to take.
+   */
+  if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
+    inherits_request_headers = nr_php_frankenphp_txn_starting(NRPRG(txn));
+  }
+#endif
+
 #if ZEND_MODULE_API_NO < ZEND_8_0_X_API_NO
   NRTXNGLOBAL(mysqli_links) = nr_mysqli_metadata_create();
 #endif
@@ -1120,39 +1189,20 @@ nr_status_t nr_php_txn_begin(const char* appnames,
     nr_php_output_install_handler("New Relic auto-RUM",
                                   nr_php_rum_output_handler TSRMLS_CC);
   }
-  if ((NR_STATUS_CROSS_PROCESS_START == NRTXN(status.cross_process))
+  if (inherits_request_headers
+      && (NR_STATUS_CROSS_PROCESS_START == NRTXN(status.cross_process))
       && nr_php_has_request_header("HTTP_X_NEWRELIC_ID" TSRMLS_CC)) {
     nr_php_output_install_handler("New Relic header",
                                   nr_php_header_output_handler TSRMLS_CC);
   }
 
-  if (NRPRG(txn)->options.distributed_tracing_enabled) {
-    char* nr_payload = nr_php_get_request_header("HTTP_NEWRELIC" TSRMLS_CC);
-    char* traceparent = nr_php_get_request_header("HTTP_TRACEPARENT" TSRMLS_CC);
-    char* tracestate = nr_php_get_request_header("HTTP_TRACESTATE" TSRMLS_CC);
-
-    nr_hashmap_t* header_map = nr_header_create_distributed_trace_map(
-        nr_payload, traceparent, tracestate);
-    nr_php_api_accept_distributed_trace_payload_httpsafe(NRPRG(txn), header_map,
-                                                         "HTTP");
-
-    nr_hashmap_destroy(&header_map);
-    nr_free(nr_payload);
-    nr_free(traceparent);
-    nr_free(tracestate);
-  } else if (NRPRG(txn)->options.cross_process_enabled) {
-    char* x_newrelic_id = NULL;
-    char* x_newrelic_transaction = NULL;
-
-    x_newrelic_id = nr_php_get_request_header("HTTP_X_NEWRELIC_ID" TSRMLS_CC);
-    x_newrelic_transaction
-        = nr_php_get_request_header("HTTP_X_NEWRELIC_TRANSACTION" TSRMLS_CC);
-
-    (void)nr_header_set_cat_txn(NRPRG(txn), x_newrelic_id,
-                                x_newrelic_transaction);
-
-    nr_free(x_newrelic_id);
-    nr_free(x_newrelic_transaction);
+  /*
+   * A transaction that doesn't inherit the request headers starts its own
+   * trace. Its settings are left alone, so its outbound calls and spans are
+   * recorded as usual.
+   */
+  if (inherits_request_headers) {
+    nr_php_txn_accept_inbound_trace(NRPRG(txn));
   }
 
   if (NRPRG(txn)->options.synthetics_enabled) {
@@ -1257,9 +1307,17 @@ void nr_php_txn_handle_fpm_error(nrtxn_t* txn TSRMLS_DC) {
   }
 }
 
-static void nr_php_txn_set_response_header_attributes(nrtxn_t* txn TSRMLS_DC) {
-  char* content_type;
-  int content_length;
+/*
+ * With read_response_headers, the Content-Type and Content-Length are read
+ * from the response headers, and the given values are ignored. Without it,
+ * the given values are recorded: NULL and -1 record none.
+ */
+static void nr_php_txn_set_response_header_attributes(
+    nrtxn_t* txn,
+    bool read_response_headers,
+    const char* content_type,
+    int content_length) {
+  char* response_content_type = NULL;
 
   if (NULL == txn) {
     return;
@@ -1269,11 +1327,15 @@ static void nr_php_txn_set_response_header_attributes(nrtxn_t* txn TSRMLS_DC) {
     return;
   }
 
-  content_type = nr_php_get_response_content_type(TSRMLS_C);
-  nr_txn_set_string_attribute(txn, nr_txn_response_content_type, content_type);
-  nr_free(content_type);
+  if (read_response_headers) {
+    response_content_type = nr_php_get_response_content_type();
+    content_type = response_content_type;
+    content_length = nr_php_get_response_content_length();
+  }
 
-  content_length = nr_php_get_response_content_length(TSRMLS_C);
+  nr_txn_set_string_attribute(txn, nr_txn_response_content_type, content_type);
+  nr_free(response_content_type);
+
   if (content_length < 0) {
     return;
   }
@@ -1282,7 +1344,11 @@ static void nr_php_txn_set_response_header_attributes(nrtxn_t* txn TSRMLS_DC) {
                             content_length);
 }
 
-nr_status_t nr_php_txn_end(int ignoretxn, int in_post_deactivate TSRMLS_DC) {
+static nr_status_t nr_php_txn_end_internal(int ignoretxn,
+                                           int in_post_deactivate,
+                                           bool read_response_headers,
+                                           const char* content_type,
+                                           int content_length) {
   nr_status_t ret;
 
   if (NULL == NRPRG(txn)) {
@@ -1344,6 +1410,18 @@ nr_status_t nr_php_txn_end(int ignoretxn, int in_post_deactivate TSRMLS_DC) {
     /* SAPI name metric */
     nr_php_txn_create_sapi_metric(txn, sapi_module.name);
 
+#ifdef ZTS
+    /*
+     * The FrankenPHP metrics: the version and the worker thread's outcome,
+     * which every transaction carries, and those that wait for the next
+     * transaction the thread sends, which stay pending until the send
+     * succeeds.
+     */
+    if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
+      nr_php_frankenphp_txn_sending(txn);
+    }
+#endif
+
     /* PHP packages major version metrics */
     nr_php_txn_create_packages_major_metrics(txn);
 
@@ -1354,7 +1432,8 @@ nr_status_t nr_php_txn_end(int ignoretxn, int in_post_deactivate TSRMLS_DC) {
 
     nr_framework_create_metric(TSRMLS_C);
 
-    nr_php_txn_set_response_header_attributes(txn TSRMLS_CC);
+    nr_php_txn_set_response_header_attributes(txn, read_response_headers,
+                                              content_type, content_length);
 
     nr_php_txn_handle_fpm_error(txn TSRMLS_CC);
 
@@ -1372,6 +1451,16 @@ nr_status_t nr_php_txn_end(int ignoretxn, int in_post_deactivate TSRMLS_DC) {
         ret = nr_cmd_txndata_tx(txn);
         if (NR_SUCCESS == ret) {
           nr_txn_mark_composer_packages_sent(txn);
+#ifdef ZTS
+          /*
+           * Only a transaction that was sent consumes the pending FrankenPHP
+           * metrics. Any transaction that isn't sent leaves them for the next
+           * one.
+           */
+          if (NR_PHP_PROCESS_GLOBALS(is_frankenphp)) {
+            nr_php_frankenphp_txn_sent();
+          }
+#endif
         } else {
           nrl_debug(NRL_TXN, "failed to send txn");
         }
@@ -1384,14 +1473,21 @@ nr_status_t nr_php_txn_end(int ignoretxn, int in_post_deactivate TSRMLS_DC) {
      * This transaction is being ignored -- the pull/send/mark-sent path
      * above was skipped entirely, so entry->last_sent_epoch never
      * advanced. Advance it directly so the next transaction on this
-     * thread doesn't inherit and re-report this discarded scan. Known
-     * limitation: if this transaction's own Composer scan is what's being
-     * discarded, that scan is lost -- permanently in a persistent-worker
-     * context (no future autoload event can re-scan), harmlessly
-     * elsewhere (a traditional per-request context gets another chance
-     * next request). Accepted tradeoff -- matches how baseline already
-     * treats a discarded transaction's data uniformly, with no
-     * special-casing for Composer.
+     * thread doesn't inherit and re-report this discarded scan. If this
+     * transaction's own Composer scan is what's being discarded, that scan is
+     * lost: permanently in a persistent-worker context, where no future
+     * autoload event can re-scan, and harmlessly elsewhere, where the next
+     * request gets another chance.
+     *
+     * The worker script on a FrankenPHP worker thread scans once, in the
+     * bootstrap, so where the FrankenPHP worker code discards a transaction on
+     * purpose, in nr_php_frankenphp_confirm_after_rinit and in the request
+     * handler's begin handler, it keeps the scan: both discard through
+     * nr_php_frankenphp_discard_open_txn, which clears the transaction's
+     * reference to the thread's entry first. That makes the call below return
+     * early, so the next transaction that the thread sends reports the scan.
+     * Any other ignored transaction on a worker thread, such as one the worker
+     * script ignored with newrelic_ignore_transaction(), still discards it.
      *
      * Note this gate reads the ignoretxn local, not txn->status.ignore,
      * and that is deliberate: an ignore-type url or transaction_name rule
@@ -1422,4 +1518,13 @@ nr_status_t nr_php_txn_end(int ignoretxn, int in_post_deactivate TSRMLS_DC) {
   nr_hashmap_destroy(&NRTXNGLOBAL(mysqli_queries));
 
   return NR_SUCCESS;
+}
+
+nr_status_t nr_php_txn_end(int ignoretxn, int in_post_deactivate TSRMLS_DC) {
+  return nr_php_txn_end_internal(ignoretxn, in_post_deactivate, true, NULL, -1);
+}
+
+nr_status_t nr_php_txn_end_with_response_headers(const char* content_type,
+                                                 int content_length) {
+  return nr_php_txn_end_internal(0, 0, false, content_type, content_length);
 }
