@@ -9,6 +9,9 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "nr_attributes.h"
 #include "nr_attributes_private.h"
@@ -1637,6 +1640,113 @@ static void test_root_segment_priority(void) {
                     priority);
 
   nr_txn_destroy(&txn);
+}
+
+typedef struct _forked_txn_t {
+  char guid[NR_GUID_SIZE + 1];
+  char trace_id[NR_TRACE_ID_MAX_SIZE + 1];
+  nr_sampling_priority_t priority;
+} forked_txn_t;
+
+/*
+ * Begin a transaction in a forked child and send its guid, trace id and
+ * priority back through a pipe. The child makes no tlib calls.
+ */
+static bool begin_txn_in_forked_child(nrapp_t* app,
+                                      const nrtxnopt_t* opts,
+                                      forked_txn_t* forked) {
+  int fds[2];
+  int status = -1;
+  ssize_t len;
+  pid_t pid;
+
+  if (0 != pipe(fds)) {
+    return false;
+  }
+
+  pid = fork();
+  if (pid < 0) {
+    close(fds[0]);
+    close(fds[1]);
+    return false;
+  }
+
+  if (0 == pid) {
+    forked_txn_t result = {.priority = 0.0};
+    nrtxn_t* txn = nr_txn_begin(app, opts, NULL, NULL);
+
+    close(fds[0]);
+    if (NULL == txn) {
+      _exit(1);
+    }
+    nr_strlcpy(result.guid, nr_txn_get_guid(txn), sizeof(result.guid));
+    nr_strlcpy(result.trace_id,
+               nr_distributed_trace_get_trace_id(txn->distributed_trace),
+               sizeof(result.trace_id));
+    result.priority = nr_distributed_trace_get_priority(txn->distributed_trace);
+    nr_txn_destroy(&txn);
+    len = write(fds[1], &result, sizeof(result));
+    _exit((ssize_t)sizeof(result) == len ? 0 : 1);
+  }
+
+  close(fds[1]);
+  len = read(fds[0], forked, sizeof(*forked));
+  close(fds[0]);
+  waitpid(pid, &status, 0);
+
+  return (ssize_t)sizeof(*forked) == len && WIFEXITED(status)
+         && 0 == WEXITSTATUS(status);
+}
+
+/*
+ * A process can fork after the application's random number generator has
+ * been seeded, for example a long-running CLI server that forks its workers
+ * after the agent has started. Transactions begun in its children must not
+ * all get the same guid, trace id and priority, and the fork must not change
+ * what the parent draws.
+ */
+static void test_begin_in_forked_children(void) {
+  nrapp_t app = {.state = NR_APP_OK};
+  nrapp_t unforked = {.state = NR_APP_OK};
+  nrtxnopt_t opts;
+  forked_txn_t first = {.priority = 0.0};
+  forked_txn_t second = {.priority = 0.0};
+  nrtxn_t* expected;
+  nrtxn_t* txn;
+
+  nr_memset(&opts, 0, sizeof(opts));
+  app.rnd = nr_random_create_from_seed(345345);
+  unforked.rnd = nr_random_create_from_seed(345345);
+  expected = nr_txn_begin(&unforked, &opts, NULL, NULL);
+
+  tlib_pass_if_true("first forked child began a transaction",
+                    begin_txn_in_forked_child(&app, &opts, &first),
+                    "fork, nr_txn_begin or pipe failed");
+  tlib_pass_if_true("second forked child began a transaction",
+                    begin_txn_in_forked_child(&app, &opts, &second),
+                    "fork, nr_txn_begin or pipe failed");
+
+  tlib_fail_if_str_equal("forked children get different guids", first.guid,
+                         second.guid);
+  tlib_fail_if_str_equal("forked children get different trace ids",
+                         first.trace_id, second.trace_id);
+  tlib_fail_if_double_equal("forked children get different priorities",
+                            first.priority, second.priority);
+  tlib_fail_if_str_equal("a forked child does not take the parent's next guid",
+                         nr_txn_get_guid(expected), first.guid);
+
+  txn = nr_txn_begin(&app, &opts, NULL, NULL);
+  tlib_pass_if_str_equal("forking does not change the parent's guids",
+                         nr_txn_get_guid(expected), nr_txn_get_guid(txn));
+  tlib_pass_if_double_equal(
+      "forking does not change the parent's priorities",
+      nr_distributed_trace_get_priority(expected->distributed_trace),
+      nr_distributed_trace_get_priority(txn->distributed_trace));
+
+  nr_txn_destroy(&txn);
+  nr_txn_destroy(&expected);
+  nr_random_destroy(&unforked.rnd);
+  nr_random_destroy(&app.rnd);
 }
 
 static void test_begin_bad_params(void) {
@@ -9402,6 +9512,7 @@ void test_main(void* p NRUNUSED) {
   test_txn_accept_distributed_trace_payload_optionals();
   test_default_trace_id();
   test_root_segment_priority();
+  test_begin_in_forked_children();
   test_should_create_span_events();
   test_parent_stacks();
   test_get_current_context();

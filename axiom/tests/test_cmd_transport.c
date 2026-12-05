@@ -27,6 +27,8 @@
  *   I9  APPINFO replies UNKNOWN/DISCONNECTED/INVALID_LICENSE are not failures.
  *   I10 With no connection but a reachable daemon, the call connects and
  *       sends on the new connection.
+ *   I11 A process forked while the agent holds a connection never uses it:
+ *       the child makes its own, and the parent's stays open and in use.
  *
  * The test "a failure never closes a newer connection" does not rely on thread
  * scheduling, so it also works under valgrind (which runs one thread at a
@@ -47,6 +49,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "nr_agent.h"
@@ -930,6 +933,74 @@ static void test_failure_spares_newer_connection(void) {
   close(b[1]);
 }
 
+/*
+ * A process forked while the agent holds a connection (a CLI server that forks
+ * its workers after the agent has connected) makes its own connection and
+ * keeps it. On the inherited one its frames would interleave with those of its
+ * parent and siblings, and APPINFO replies could reach the wrong process. The
+ * parent keeps using its connection.
+ */
+static void test_forked_child_uses_own_connection(void) {
+  int fn;
+
+  for (fn = FN_TXN; fn <= FN_SPAN; fn++) {
+    int socks[2];
+    int lfd, afd;
+    int status = -1;
+    pid_t pid;
+    stream_t s;
+
+    begin_test();
+    install_pair(socks);
+    lfd = listen_live();
+
+    pid = fork();
+    if (0 == pid) {
+      _exit(NR_SUCCESS == call_fn(fn, 1) && NR_SUCCESS == call_fn(fn, 2) ? 0
+                                                                         : 1);
+    }
+    tlib_pass_if_true("fork", pid > 0, "fork failed: %s", strerror(errno));
+    if (pid > 0) {
+      waitpid(pid, &status, 0);
+    }
+    tlib_pass_if_true("fork: child's calls succeed",
+                      WIFEXITED(status) && 0 == WEXITSTATUS(status),
+                      "status=%d", status);
+
+    read_stream(socks[1], in_ms(50), &s);
+    tlib_pass_if_size_t_equal("fork: child wrote nothing on the inherited fd",
+                              0, s.rawlen);
+    stream_free(&s);
+    expect_open("fork: inherited connection stays open", socks[1]);
+
+    afd = accept_within(lfd, in_ms(500));
+    tlib_pass_if_true("fork: child made its own connection", afd >= 0,
+                      "no accept");
+    if (afd >= 0) {
+      read_stream(afd, in_ms(500), &s);
+      tlib_pass_if_size_t_equal("fork: child's frames on its own connection", 2,
+                                s.nframes);
+      tlib_pass_if_size_t_equal("fork: no trailing bytes", 0, s.partial);
+      stream_free(&s);
+      close(afd);
+    }
+    tlib_pass_if_int_equal("fork: child connected once", -1,
+                           accept_within(lfd, in_ms(30)));
+
+    tlib_pass_if_status_success(fn_name[fn], call_fn(fn, 3));
+    read_stream(socks[1], in_ms(50), &s);
+    tlib_pass_if_size_t_equal("fork: parent's frame on its own connection", 1,
+                              s.nframes);
+    stream_free(&s);
+    tlib_pass_if_int_equal("fork: parent did not reconnect", -1,
+                           accept_within(lfd, in_ms(30)));
+
+    end_test();
+    close(socks[1]);
+    stop_listening(lfd);
+  }
+}
+
 tlib_parallel_info_t parallel_info = {.suggested_nthreads = 1, .state_size = 0};
 
 void test_main(void* p NRUNUSED) {
@@ -958,6 +1029,7 @@ void test_main(void* p NRUNUSED) {
   test_reconnect_on_demand();
   test_daemon_drops_connection();
   test_connect_in_progress();
+  test_forked_child_uses_own_connection();
   /* Last: it changes the log level and file. */
   test_failure_spares_newer_connection();
 

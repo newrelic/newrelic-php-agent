@@ -40,6 +40,20 @@ extern nr_random_t* nr_random_create_from_seed(uint64_t seed);
 extern void nr_random_seed_from_time(nr_random_t* rnd);
 
 /*
+ * Purpose : Reseed a random number generator from the clock and the process
+ *           id if the calling process did not create or seed it.
+ *
+ * Params  : 1. The URNG to check.
+ *
+ * Notes   : A process forked after a URNG was seeded inherits its state, and
+ *           would otherwise draw the same numbers as its parent and every
+ *           sibling forked from that parent.  This does nothing in the
+ *           process that created or last seeded the URNG, so a fixed seed set
+ *           with nr_random_seed() is kept.
+ */
+extern void nr_random_reseed_if_forked(nr_random_t* rnd);
+
+/*
  * Purpose : Generate a uniformly distributed integer over the interval
  *           [0, max_exclusive - 1].  0 will be returned if rnd is NULL, or
  *           max_exclusive is invalid.  max_exclusive may not be less than 2

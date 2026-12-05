@@ -482,6 +482,13 @@ nrtxn_t* nr_txn_begin(nrapp_t* app,
   nt->status.path_is_frozen = 0;
   nt->status.path_type = NR_PATH_TYPE_UNKNOWN;
   nt->agent_run_id = nr_strdup(app->agent_run_id);
+
+  /*
+   * The app may have been created and seeded before this process was forked,
+   * for example by a CLI server that forks its workers after the agent has
+   * started.
+   */
+  nr_random_reseed_if_forked(app->rnd);
   nt->rnd = app->rnd;
   nt->segment_slab = segment_slab;
 
