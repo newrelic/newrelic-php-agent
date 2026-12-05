@@ -96,13 +96,24 @@ static void ensure_curl_multi_metadata_hashmap(TSRMLS_D)
  * The value kept in the weak table for each curl object: the key of the
  * object in the metadata maps.
  */
-typedef struct {
+typedef struct _nr_php_curl_key_t {
   struct _nr_php_curl_metadata_keys_t* keys; /* The keys of the transaction. */
   uint64_t key; /* The key of the object in the metadata maps. */
+  /*
+   * The metadata of the object in the maps, so that a lookup does not have to
+   * search the map again. Only valid while txn_start_time is the start time of
+   * the current transaction: the maps (and with them the metadata) go when the
+   * transaction ends.
+   */
+  nr_php_curl_md_t* md;
+  nr_php_curl_multi_md_t* multi_md;
+  nrtime_t txn_start_time;
 } nr_php_curl_key_t;
 
 struct _nr_php_curl_metadata_keys_t {
   nr_php_objtable_t* table; /* The key of each curl object */
+  const zend_object* last_object; /* The object that was looked up last */
+  struct _nr_php_curl_key_t* last_record; /* and its record */
   uint64_t last_key;        /* The last key that was given out */
   nr_vector_t freed;        /* The keys of the objects that were freed since
                                the metadata was last looked at */
@@ -124,6 +135,11 @@ static void nr_php_curl_key_dtor(void* value) {
 
   if (NULL == key) {
     return;
+  }
+
+  if (key->keys->last_record == key) {
+    key->keys->last_object = NULL;
+    key->keys->last_record = NULL;
   }
 
   if (!key->keys->closing) {
@@ -157,6 +173,47 @@ void nr_php_curl_metadata_keys_destroy(void) {
 }
 #endif
 
+#if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
+/*
+ * Purpose : Get the key record of a curl handle, and create it if the handle
+ *           has none.
+ *
+ * Params  : 1. The curl handle.
+ *
+ * Returns : The record, or NULL if the zval is not a curl handle or the keys
+ *           do not exist.
+ */
+static nr_php_curl_key_t* nr_php_curl_key_get(const zval* handle) {
+  struct _nr_php_curl_metadata_keys_t* keys = NRPRG_SHARED(curl_metadata_keys);
+  nr_php_curl_key_t* key;
+
+  if (NULL == keys) {
+    return NULL;
+  }
+
+  /*
+   * The same handle is looked up many times in a row. The record of the last
+   * object is kept until the object is freed, which clears it.
+   */
+  if (Z_OBJ_P((zval*)handle) == keys->last_object) {
+    return keys->last_record;
+  }
+
+  key = (nr_php_curl_key_t*)nr_php_objtable_get(keys->table, handle);
+  if (NULL == key) {
+    key = nr_zalloc(sizeof(nr_php_curl_key_t));
+    key->keys = keys;
+    key->key = ++keys->last_key;
+    nr_php_objtable_set(keys->table, handle, key);
+  }
+
+  keys->last_object = Z_OBJ_P((zval*)handle);
+  keys->last_record = key;
+
+  return key;
+}
+#endif
+
 /*
  * Purpose : Get the key of a curl handle in the metadata maps.
  *
@@ -166,26 +223,15 @@ void nr_php_curl_metadata_keys_destroy(void) {
  */
 static uint64_t nr_php_curl_metadata_key(const zval* handle) {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
-  struct _nr_php_curl_metadata_keys_t* keys = NRPRG_SHARED(curl_metadata_keys);
   nr_php_curl_key_t* key;
-  uint64_t value;
 
   if (0 == nr_php_zval_object_id(handle)) {
     return 0;
   }
 
-  if (NULL == keys) {
-    return (uint64_t)nr_php_zval_object_id(handle);
-  }
-
-  key = (nr_php_curl_key_t*)nr_php_objtable_get(keys->table, handle);
+  key = nr_php_curl_key_get(handle);
   if (NULL == key) {
-    key = nr_zalloc(sizeof(nr_php_curl_key_t));
-    key->keys = keys;
-    key->key = ++keys->last_key;
-    value = key->key;
-    nr_php_objtable_set(keys->table, handle, key);
-    return value;
+    return (uint64_t)nr_php_zval_object_id(handle);
   }
 
   return key->key;
@@ -276,9 +322,19 @@ static nr_php_curl_md_t* get_curl_metadata(const zval* ch TSRMLS_DC)
 {
     nr_php_curl_md_t* metadata = NULL;
     uint64_t id;
+#if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
+    nr_php_curl_key_t* record = NULL;
+#endif
 
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
     nr_php_curl_drain_freed_keys();
+    if (nr_php_zval_object_id(ch) && NRPRG(txn)) {
+      record = nr_php_curl_key_get(ch);
+      if (record && record->md
+          && (record->txn_start_time == nr_txn_start_time(NRPRG(txn)))) {
+        return record->md;
+      }
+    }
 #endif
     id = nr_php_curl_metadata_key(ch);
     if (0 == id) {
@@ -292,6 +348,13 @@ static nr_php_curl_md_t* get_curl_metadata(const zval* ch TSRMLS_DC)
       metadata = nr_zalloc(sizeof(nr_php_curl_md_t));
       nr_hashmap_index_set(NRTXNGLOBAL(curl_metadata), id, metadata);
     }
+
+#if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
+    if (record && NRPRG(txn)) {
+      record->md = metadata;
+      record->txn_start_time = nr_txn_start_time(NRPRG(txn));
+    }
+#endif
 
     return metadata;
 }
@@ -309,9 +372,19 @@ static nr_php_curl_multi_md_t* get_curl_multi_metadata(const zval* mh TSRMLS_DC)
     nr_php_curl_multi_md_t* multi_metadata;
     size_t async_index;
     uint64_t id;
+#if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
+    nr_php_curl_key_t* record = NULL;
+#endif
 
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
     nr_php_curl_drain_freed_keys();
+    if (nr_php_zval_object_id(mh) && NRPRG(txn)) {
+      record = nr_php_curl_key_get(mh);
+      if (record && record->multi_md
+          && (record->txn_start_time == nr_txn_start_time(NRPRG(txn)))) {
+        return record->multi_md;
+      }
+    }
 #endif
     id = nr_php_curl_metadata_key(mh);
     if (0 == id) {
@@ -331,6 +404,13 @@ static nr_php_curl_multi_md_t* get_curl_multi_metadata(const zval* mh TSRMLS_DC)
         nr_free(multi_metadata);
       }
     }
+
+#if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
+    if (record && NRPRG(txn)) {
+      record->multi_md = multi_metadata;
+      record->txn_start_time = nr_txn_start_time(NRPRG(txn));
+    }
+#endif
     return multi_metadata;
 }
 
