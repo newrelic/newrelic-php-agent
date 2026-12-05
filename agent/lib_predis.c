@@ -711,7 +711,8 @@ NR_PHP_WRAPPER(nr_predis_connection_readResponse) {
      * pipeline, we'll concatenate the object ID onto the base context name
      * generated in the executePipeline() instrumentation.
      */
-    async_context = nr_formatf("%s." NR_UINT64_FMT, ctx, index);
+    async_context = nr_formatf("%s." NR_UINT64_FMT, ctx,
+                               (uint64_t)Z_OBJ_HANDLE_P(command));
   }
 
   /*
@@ -989,6 +990,11 @@ NR_PHP_WRAPPER(nr_predis_webdisconnection_executeCommand) {
   segment = nr_segment_start(NRPRG(txn), NULL, NULL);
 
   NR_PHP_WRAPPER_CALL;
+
+  /* The command can run PHP code that ends the transaction. */
+  if (nrunlikely(NR_PHP_WRAPPER_TXN_CHANGED)) {
+    segment = NULL;
+  }
 
   params.instance = nr_predis_retrieve_datastore_instance(conn TSRMLS_CC);
 
