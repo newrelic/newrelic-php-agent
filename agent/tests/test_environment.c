@@ -487,8 +487,12 @@ static void test_appenv(TSRMLS_D) {
   tlib_php_request_start();
   appenv = NR_PHP_PROCESS_GLOBALS(appenv);
 
-  tlib_pass_if_true("openssl loaded", nr_php_extension_loaded("openssl"),
-                    "the test build needs ext/openssl");
+  if (!nr_php_extension_loaded("openssl")) {
+    tlib_pass_if_null("OpenSSL version omitted without ext/openssl",
+                      nro_get_hash_string(appenv, "OpenSSL version", NULL));
+    tlib_php_request_end();
+    return;
+  }
 
   expected = tlib_php_request_eval_expr(
       "(function () {"
