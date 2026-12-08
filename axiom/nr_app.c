@@ -538,6 +538,7 @@ nrapp_t* nr_agent_find_or_add_app(nrapplist_t* applist,
                                   nrtime_t timeout) {
   nrapp_t* app;
   nrtime_t start_time;
+  time_t deadline;
   nrtime_t delta_time;
   const int retry_sleep_ms = 50;
 
@@ -567,6 +568,7 @@ nrapp_t* nr_agent_find_or_add_app(nrapplist_t* applist,
    * Query the daemon about the state of the application, if appropriate.
    */
   start_time = nr_get_time();
+  deadline = (time_t)((start_time + timeout)/NR_TIME_DIVISOR);
   while (true) {
     nr_app_consider_appinfo(app, time(0));
 
@@ -574,12 +576,20 @@ nrapp_t* nr_agent_find_or_add_app(nrapplist_t* applist,
       return app;
     }
 
+    /* The state only changes through a daemon query. If the backoff allows
+     * none before the deadline, waiting can't help. */
+    if (!nr_agent_should_do_app_daemon_query(app, deadline)) {
+      break;
+    }
+
     delta_time = nr_time_duration(start_time, nr_get_time());
     if (delta_time >= timeout) {
       break;
     }
 
+    nrt_mutex_unlock(&app->app_lock);
     nr_msleep(retry_sleep_ms);
+    nrt_mutex_lock(&app->app_lock);
   }
 
   nrt_mutex_unlock(&app->app_lock);
