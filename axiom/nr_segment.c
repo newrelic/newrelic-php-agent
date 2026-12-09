@@ -366,6 +366,17 @@ bool nr_segment_init(nr_segment_t* segment,
   return nr_segment_init_impl(segment, txn, parent, async_context, false, 0);
 }
 
+/*
+ * Purpose : Initialize a segment for an async context given as its pooled
+ *           string index. See nr_segment_init_with_idx() in nr_segment.h.
+ *
+ * Params  : 1. The segment.
+ *           2. The transaction.
+ *           3. The parent of the segment, or NULL.
+ *           4. The index of the async context in txn->trace_strings, or 0.
+ *
+ * Returns : false if a NULL segment was supplied, true otherwise.
+ */
 bool nr_segment_init_with_idx(nr_segment_t* segment,
                               nrtxn_t* txn,
                               nr_segment_t* parent,

@@ -3242,6 +3242,18 @@ static inline nr_stack_t* nr_txn_get_context_stack(nrtxn_t* txn, int idx) {
   return stack;
 }
 
+/*
+ * Purpose : Get the segment executing in an async context given as its pooled
+ *           string index. See nr_txn_get_current_segment_with_idx() in
+ *           nr_txn.h.
+ *
+ * Params  : 1. The transaction.
+ *           2. The index of the async context in txn->trace_strings, or 0 for
+ *              the main context.
+ *
+ * Returns : The current segment of the context, or NULL if the transaction is
+ *           NULL or the context has no segment.
+ */
 nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
                                                   int async_context_idx) {
   if (nrunlikely(NULL == txn)) {
