@@ -149,7 +149,8 @@ extern nrobj_t* nr_php_txn_get_log_forwarding_labels(nrobj_t* labels);
  */
 static inline nr_segment_t* nr_php_txn_get_current_segment_php_context(
     nrtxn_t* txn) {
-  return nr_txn_get_current_segment(txn, NRPRG_SHARED(current_php_context));
+  return nr_txn_get_current_segment_with_idx(
+      txn, (NULL != txn) ? txn->current_php_context_idx : 0);
 }
 
 #endif /* PHP_TXN_HDR */

@@ -273,6 +273,15 @@ typedef struct _nrtxn_t {
   nr_hashmap_t* parent_stacks;     /* A hashmap of stacks to track the current
                                       parent in a tree of segments, keyed by async
                                       context */
+  /*
+   * The stack of the async context used last, so the per-function lookups
+   * in parent_stacks (a hash of the key and a compare) are only done when the
+   * context changes. A stack is never removed from parent_stacks before the
+   * transaction is destroyed, so the pointer stays valid. The index is 0 and
+   * the pointer NULL until a stack has been looked up.
+   */
+  int cached_stack_idx;
+  nr_stack_t* cached_stack;
   nr_segment_t* force_current_segment; /* Enforce a current segment for the
                                           default context, overriding the
                                           default parent stack. Only used with
@@ -290,6 +299,16 @@ typedef struct _nrtxn_t {
                             * this field */
 
   int current_async_context; /* Execution context (pooled string index) */
+
+  /*
+   * Pooled string index (in trace_strings) of the PHP context (main or a fiber)
+   * the agent is executing in, or 0 for the main context. It follows the PHP
+   * context, not the segment stacks like current_async_context does. It is
+   * kept per transaction because the string pool is: a transaction that is
+   * ended and started again, in a fiber or not, gets a new pool, and the index
+   * is set again for the new one.
+   */
+  int current_php_context_idx;
 
   nr_error_t* error;            /* Captured error */
   nr_slowsqls_t* slowsqls;      /* Slow SQL statements */
@@ -1091,6 +1110,21 @@ extern nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
                                                 const char* async_context);
 
 /*
+ * Purpose : Get a pointer to the segment executing in a given async context,
+ *           for a caller that has the pooled string index of the context, so
+ *           no string has to be hashed or searched.
+ *
+ * Params  : 1. The transaction.
+ *           2. The index of the async context in txn->trace_strings, or 0 for
+ *              the main context.
+ *
+ * Returns : The current segment of the context, or NULL if the transaction is
+ *           NULL or the context has no segment.
+ */
+extern nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
+                                                         int async_context_idx);
+
+/*
  * Purpose : Get a pointer to the currently-executing segment for a given
  *           async context.
  *
@@ -1103,7 +1137,8 @@ extern nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
  */
 static inline nr_segment_t* nr_txn_get_current_segment_txn_context(
     nrtxn_t* txn) {
-  return nr_txn_get_current_segment(txn, nr_txn_get_current_context(txn));
+  return nr_txn_get_current_segment_with_idx(
+      txn, (NULL != txn) ? txn->current_async_context : 0);
 }
 
 /*

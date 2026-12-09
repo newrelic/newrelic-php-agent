@@ -182,6 +182,54 @@ const char* nr_segment_get_context(nr_segment_t* segment) {
   return nr_string_get(segment->txn->trace_strings, segment->async_context);
 }
 
+/*
+ * Purpose : Allocate and start a segment in the async context the transaction
+ *           is executing in. See nr_segment_start_with_txn_context() in
+ *           nr_segment.h.
+ *
+ * Params  : 1. The current transaction, or NULL.
+ *
+ * Returns : A segment, or NULL if the transaction is NULL or not recording.
+ */
+nr_segment_t* nr_segment_start_with_txn_context(nrtxn_t* txn) {
+  return nr_segment_start_with_idx(
+      txn, NULL, (NULL != txn) ? txn->current_async_context : 0);
+}
+
+/*
+ * Purpose : Allocate and start a segment for an async context given as its
+ *           pooled string index. See nr_segment_start_with_idx() in
+ *           nr_segment.h.
+ *
+ * Params  : 1. The current transaction.
+ *           2. The explicit parent of the segment, or NULL.
+ *           3. The index of the async context in txn->trace_strings, or 0.
+ *
+ * Returns : A segment, or NULL if the transaction is NULL or not recording.
+ */
+nr_segment_t* nr_segment_start_with_idx(nrtxn_t* txn,
+                                        nr_segment_t* parent,
+                                        int async_context_idx) {
+  nr_segment_t* new_segment;
+
+  if (nrunlikely(NULL == txn)) {
+    return NULL;
+  }
+
+  if (!txn->status.recording) {
+    return NULL;
+  }
+
+  new_segment = nr_txn_allocate_segment(txn);
+  if (nrunlikely(NULL == new_segment)) {
+    return NULL;
+  }
+
+  nr_segment_init_with_idx(new_segment, txn, parent, async_context_idx);
+
+  return new_segment;
+}
+
 nr_segment_t* nr_segment_start(nrtxn_t* txn,
                                nr_segment_t* parent,
                                const char* async_context) {
@@ -205,10 +253,29 @@ nr_segment_t* nr_segment_start(nrtxn_t* txn,
   return new_segment;
 }
 
-bool nr_segment_init(nr_segment_t* segment,
-                     nrtxn_t* txn,
-                     nr_segment_t* parent,
-                     const char* async_context) {
+/*
+ * Purpose : Initialize a segment.
+ *
+ * Params  : 1. The segment.
+ *           2. The transaction.
+ *           3. The parent of the segment, or NULL.
+ *           4. The async context as a string, resolved with the string pool of
+ *              the transaction, or NULL. Not used when has_idx is true.
+ *           5. True if the caller has the pooled string index of the
+ *              async context.
+ *           6. The index of the async context, or 0 for the main context. Only
+ *              used when has_idx is true.
+ *
+ * Returns : false if a NULL segment was supplied, true otherwise.
+ */
+static bool nr_segment_init_impl(nr_segment_t* segment,
+                                 nrtxn_t* txn,
+                                 nr_segment_t* parent,
+                                 const char* async_context,
+                                 bool has_idx,
+                                 int async_context_idx) {
+  bool has_context;
+
   if (nrunlikely(NULL == segment)) {
     return false;
   }
@@ -223,10 +290,15 @@ bool nr_segment_init(nr_segment_t* segment,
    * start time and now. */
   segment->start_time = nr_txn_now_rel(txn);
 
-  if (async_context) {
+  if (has_idx) {
+    segment->async_context = async_context_idx;
+    has_context = (0 != async_context_idx);
+  } else if (async_context) {
     segment->async_context = nr_string_add(txn->trace_strings, async_context);
+    has_context = true;
   } else {
     segment->async_context = 0;
+    has_context = false;
   }
 
   nr_segment_children_init(&segment->children);
@@ -249,7 +321,7 @@ bool nr_segment_init(nr_segment_t* segment,
      * parent and set it as current for that async context. (Users who want to
      * have their new context be parented to current on main should not provide
      * a parent which handles that case.) */
-    if (NULL != async_context
+    if (has_context
         && NULL
                == (nr_stack_t*)nr_hashmap_index_get(txn->parent_stacks,
                                                     segment->async_context)) {
@@ -267,14 +339,15 @@ bool nr_segment_init(nr_segment_t* segment,
      * transaction
      */
     nr_segment_t* current_segment
-        = nr_txn_get_current_segment(txn, async_context);
+        = has_idx ? nr_txn_get_current_segment_with_idx(txn, async_context_idx)
+                  : nr_txn_get_current_segment(txn, async_context);
 
     /* Special case: if the current segment is NULL and the async context is not
      * NULL, then this indicates that the new segment is the root of a new async
      * context. In that case, we'll parent it to the current segment on the main
      * context. (Users who want to have their new context be parented to another
      * async context will need to provide a parent explicitly.) */
-    if (NULL == current_segment && NULL != async_context) {
+    if (NULL == current_segment && has_context) {
       current_segment = nr_txn_get_current_segment(txn, NULL);
     }
 
@@ -287,6 +360,43 @@ bool nr_segment_init(nr_segment_t* segment,
   }
 
   return true;
+}
+
+/*
+ * Purpose : Initialize a segment for an async context given as a string. See
+ *           nr_segment_init() in nr_segment.h.
+ *
+ * Params  : 1. The segment.
+ *           2. The transaction.
+ *           3. The parent of the segment, or NULL.
+ *           4. The async context, or NULL for the main context.
+ *
+ * Returns : false if a NULL segment was supplied, true otherwise.
+ */
+bool nr_segment_init(nr_segment_t* segment,
+                     nrtxn_t* txn,
+                     nr_segment_t* parent,
+                     const char* async_context) {
+  return nr_segment_init_impl(segment, txn, parent, async_context, false, 0);
+}
+
+/*
+ * Purpose : Initialize a segment for an async context given as its pooled
+ *           string index. See nr_segment_init_with_idx() in nr_segment.h.
+ *
+ * Params  : 1. The segment.
+ *           2. The transaction.
+ *           3. The parent of the segment, or NULL.
+ *           4. The index of the async context in txn->trace_strings, or 0.
+ *
+ * Returns : false if a NULL segment was supplied, true otherwise.
+ */
+bool nr_segment_init_with_idx(nr_segment_t* segment,
+                              nrtxn_t* txn,
+                              nr_segment_t* parent,
+                              int async_context_idx) {
+  return nr_segment_init_impl(segment, txn, parent, NULL, true,
+                              async_context_idx);
 }
 
 static void nr_populate_datastore_spans(nr_span_event_t* span_event,

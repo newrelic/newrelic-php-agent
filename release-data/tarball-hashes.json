@@ -1,6 +1,24 @@
 {
   "releases": [
     {
+      "date": "2026-12-09",
+      "files": [
+        {
+          "filename": "newrelic-php5-12.14.0.44-linux-musl.tar.gz",
+          "libc": "musl",
+          "platform": "linux-musl",
+          "sha256": "2a001780fe247ff07701d9ef58bdf7620f27b8079b693f6f54edddea401c82bc"
+        },
+        {
+          "filename": "newrelic-php5-12.14.0.44-linux.tar.gz",
+          "libc": "glibc",
+          "platform": "linux",
+          "sha256": "b3e5b194fe05450ca72221c962ee267b4193d8d5e133fd6b2eff515f7fa87564"
+        }
+      ],
+      "version": "12.14.0.44"
+    },
+    {
       "date": "2026-11-17",
       "files": [
         {

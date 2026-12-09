@@ -9,6 +9,7 @@
 #include "nr_commands.h"
 #include "php_agent.h"
 #include "php_globals.h"
+#include "php_txn.h"
 #include "php_txn_private.h"
 
 #define LIBRARY_NAME "vendor_name/package_name"
@@ -305,6 +306,52 @@ static void test_nr_php_txn_create_packages_major_metrics() {
   tlib_php_request_end();
 }
 
+static void test_nr_php_txn_begin_php_context_idx(void) {
+  const char* fiber_context = "0x7f0000001000";
+  int fiber_idx;
+
+  tlib_pass_if_status_success("The request starts", tlib_php_request_start());
+
+  /*
+   * Test : The transaction of the request starts in the main context.
+   */
+  tlib_pass_if_not_null("The request starts a transaction", NRPRG(txn));
+  tlib_pass_if_int_equal(
+      "A transaction that starts in the main context has "
+      "the index 0",
+      0, NRPRG(txn)->current_php_context_idx);
+
+  /*
+   * Test : A transaction that starts while PHP runs in a fiber has the context
+   *        of the fiber in its own string pool.
+   */
+  nr_php_txn_end(0, 0);
+  tlib_pass_if_null("The transaction ended", NRPRG(txn));
+  NRPRG_SHARED(current_php_context) = fiber_context;
+  tlib_pass_if_int_equal("A transaction starts while PHP runs in a fiber",
+                         NR_SUCCESS, nr_php_txn_begin(NULL, NULL));
+  tlib_pass_if_not_null("The new transaction exists", NRPRG(txn));
+  fiber_idx = NRPRG(txn)->current_php_context_idx;
+  tlib_pass_if_true("The context of the fiber has an index", fiber_idx > 0,
+                    "fiber_idx=%d", fiber_idx);
+  tlib_pass_if_int_equal(
+      "The index is the one of the string pool of the transaction",
+      nr_string_find(NRPRG(txn)->trace_strings, fiber_context), fiber_idx);
+  tlib_pass_if_null("The context has no segment stack until a segment starts",
+                    nr_php_txn_get_current_segment_php_context(NRPRG(txn)));
+
+  /*
+   * Test : The next transaction in the main context has the index 0 again.
+   */
+  nr_php_txn_end(0, 0);
+  NRPRG_SHARED(current_php_context) = NULL;
+  tlib_pass_if_int_equal("A transaction starts in the main context", NR_SUCCESS,
+                         nr_php_txn_begin(NULL, NULL));
+  tlib_pass_if_int_equal("The index is 0 in the main context", 0,
+                         NRPRG(txn)->current_php_context_idx);
+
+  tlib_php_request_end();
+}
 
 static void test_nr_php_txn_populate_app_info_identity() {
   nr_app_info_t info;
@@ -489,6 +536,7 @@ void test_main(void* p NRUNUSED) {
   test_nr_php_txn_create_packages_major_metrics();
   /* Before test_nr_php_txn_populate_app_info_identity, which clears the
    * license, so that later requests begin no transaction. */
+  test_nr_php_txn_begin_php_context_idx();
   test_nr_php_txn_end_with_response_headers();
   test_nr_php_txn_populate_app_info_identity();
   tlib_php_engine_destroy();
