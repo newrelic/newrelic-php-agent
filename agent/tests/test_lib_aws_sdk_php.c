@@ -1478,6 +1478,50 @@ static void test_nr_lib_aws_sdk_php_lambda_invoke() {
   tlib_php_engine_destroy();
 }
 
+/*
+ * Requests must not compile the regex themselves: under ZTS that would race
+ * other threads. Without the regex from nr_aws_sdk_minit, no ARN is built.
+ */
+static void test_nr_lib_aws_sdk_php_lambda_invoke_regex_lifecycle() {
+  const char* args
+      = "array("
+        "    0 => array("
+        "        'FunctionName' => "
+        "'us-east-2:012345678901:function:my-function'"
+        "    )"
+        ")";
+  zval* array_arg = NULL;
+  zval* expect_arg = NULL;
+  zval* expr = NULL;
+
+  tlib_php_engine_create("");
+  tlib_php_request_start();
+
+  tlib_php_request_eval("function lambda_invoke($a, $b) { return; }");
+  nr_php_wrap_user_function(NR_PSTR("lambda_invoke"),
+                            aws_lambda_invoke_wrapper);
+  array_arg = tlib_php_request_eval_expr(args);
+
+  nr_aws_sdk_mshutdown();
+  expect_arg = tlib_php_request_eval_expr("NULL");
+  expr = nr_php_call(NULL, "lambda_invoke", expect_arg, array_arg);
+  tlib_pass_if_not_null("Expression should evaluate.", expr);
+  nr_php_zval_free(&expr);
+  nr_php_zval_free(&expect_arg);
+
+  nr_aws_sdk_minit();
+  expect_arg = tlib_php_request_eval_expr(
+      "'arn:aws:lambda:us-east-2:012345678901:function:my-function'");
+  expr = nr_php_call(NULL, "lambda_invoke", expect_arg, array_arg);
+  tlib_pass_if_not_null("Expression should evaluate.", expr);
+  nr_php_zval_free(&expr);
+  nr_php_zval_free(&expect_arg);
+  nr_php_zval_free(&array_arg);
+
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+
 #endif /* PHP 8.1+ */
 
 static void test_nr_lib_aws_sdk_ini() {
@@ -1508,6 +1552,7 @@ void test_main(void* p NRUNUSED) {
   test_nr_lib_aws_sdk_php_sqs_parse_queueurl();
   test_nr_lib_aws_sdk_php_get_command_arg_value();
   test_nr_lib_aws_sdk_php_lambda_invoke();
+  test_nr_lib_aws_sdk_php_lambda_invoke_regex_lifecycle();
   test_nr_lib_aws_sdk_php_dynamodb_set_params();
   test_nr_lib_aws_sdk_php_kinesis_set_params_from_stream_arn();
   test_nr_lib_aws_sdk_php_kinesis_set_params_from_stream_name();

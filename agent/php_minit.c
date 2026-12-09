@@ -26,6 +26,7 @@
 #include "php_vm.h"
 #include "php_wrapper.h"
 #include "fw_wordpress.h"
+#include "lib_aws_sdk_php.h"
 #include "lib_guzzle4.h"
 #include "lib_guzzle6.h"
 #include "nr_agent.h"
@@ -823,6 +824,9 @@ PHP_MINIT_FUNCTION(newrelic) {
   nr_guzzle4_minit(TSRMLS_C);
   nr_guzzle6_minit(TSRMLS_C);
   nr_wordpress_minit();
+#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP 8.1+ */
+  nr_aws_sdk_minit();
+#endif
   nr_php_set_opcode_handlers();
 
   nrl_debug(NRL_INIT, "MINIT processing done");
