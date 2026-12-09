@@ -183,6 +183,20 @@ const char* nr_segment_get_context(nr_segment_t* segment) {
 }
 
 /*
+ * Purpose : Allocate and start a segment in the async context the transaction
+ *           is executing in. See nr_segment_start_with_txn_context() in
+ *           nr_segment.h.
+ *
+ * Params  : 1. The current transaction, or NULL.
+ *
+ * Returns : A segment, or NULL if the transaction is NULL or not recording.
+ */
+nr_segment_t* nr_segment_start_with_txn_context(nrtxn_t* txn) {
+  return nr_segment_start_with_idx(
+      txn, NULL, (NULL != txn) ? txn->current_async_context : 0);
+}
+
+/*
  * Purpose : Allocate and start a segment for an async context given as its
  *           pooled string index. See nr_segment_start_with_idx() in
  *           nr_segment.h.

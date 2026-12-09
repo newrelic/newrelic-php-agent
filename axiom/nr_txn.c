@@ -3276,6 +3276,16 @@ nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
   return nr_stack_get_top(&txn->default_parent_stack);
 }
 
+/*
+ * Purpose : Get the segment executing in an async context given as a string.
+ *           See nr_txn_get_current_segment() in nr_txn.h.
+ *
+ * Params  : 1. The transaction.
+ *           2. The async context, or NULL for the main context.
+ *
+ * Returns : The current segment of the context, or NULL if the transaction is
+ *           NULL, the context is not in the string pool or has no segment.
+ */
 nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
                                          const char* async_context) {
   int async_context_idx = 0;
@@ -3294,6 +3304,12 @@ nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
   return nr_txn_get_current_segment_with_idx(txn, async_context_idx);
 }
 
+/*
+ * Purpose : Make a segment the current segment of its async context.
+ *
+ * Params  : 1. The transaction.
+ *           2. The segment, which is pushed on the stack of its context.
+ */
 void nr_txn_set_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
   uint64_t key;
   nr_stack_t* stack;

@@ -332,6 +332,18 @@ extern nr_segment_t* nr_segment_start_with_idx(nrtxn_t* txn,
                                                int async_context_idx);
 
 /*
+ * Purpose : Allocate and start a segment in the async context the transaction
+ *           is executing in.
+ *
+ * Params  : 1. The current transaction, or NULL.
+ *
+ * Note    : See NR_SEGMENT_START_WITH_TXN_CONTEXT.
+ *
+ * Returns : A segment, or NULL if the transaction is NULL or not recording.
+ */
+extern nr_segment_t* nr_segment_start_with_txn_context(nrtxn_t* txn);
+
+/*
  * Purpose : Get a the string value of a given segment async context
  *
  * Params  : 1. The segment.
@@ -352,8 +364,7 @@ extern const char* nr_segment_get_context(nr_segment_t* segment);
  * segment with the current txn context.
  */
 #define NR_SEGMENT_START_WITH_TXN_CONTEXT(txn) \
-  nr_segment_start_with_idx(                   \
-      txn, NULL, (NULL != (txn)) ? (txn)->current_async_context : 0)
+  nr_segment_start_with_txn_context(txn)
 
 /*
  * Purpose : Start an already allocated segment.
