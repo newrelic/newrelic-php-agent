@@ -42,12 +42,35 @@
 /*
  * Application Locking
  *
- * At no time should a thread hold a pointer to an unlocked application.
- * Therefore, all app pointer function parameters and return values must be
- * locked. When a thread wants to acquire a locked application, it must use one
- * of the functions below. This is to ensure that no thread tries to lock an
- * app which has been reclaimed. Threads that wish to hold a reference to an
- * unlocked application should instead hold an agent_run_id.
+ * At no time should a thread hold a pointer to an unlocked application,
+ * except as noted below. Therefore, all app pointer function parameters and
+ * return values must be locked. When a thread wants to acquire a locked
+ * application, it must use one of the functions below. This is to ensure that
+ * no thread tries to lock an app which has been reclaimed. Threads that wish
+ * to hold a reference to an unlocked application should instead hold an
+ * agent_run_id.
+ *
+ * Exceptions: the following hold a pointer to an unlocked application. Both
+ * are safe only because applications are never removed from the list or freed
+ * before nr_applist_destroy, which runs at module shutdown, after request
+ * threads have stopped. Anything that removes or frees applications earlier
+ * must first remove these exceptions.
+ *
+ *  - nr_agent_find_or_add_app unlocks the application while it sleeps between
+ *    daemon queries, so that other threads can use the application and the
+ *    application list meanwhile, and locks it again before it reads the
+ *    application's state.
+ *  - A transaction unlocks the application after nr_txn_begin and keeps the
+ *    pointer (NRPRG_SHARED(app)) for the rest of the request. It later reads
+ *    fields of the application without the lock.
+ *
+ * Only the pointer itself and the fields set when the application is created
+ * (such as entity_name and host_name) are safe to read without the lock. All
+ * other fields, such as entity_guid, connect_reply, agent_run_id and the
+ * rules, are freed and replaced when a CONNECTED appinfo reply is processed
+ * (nr_cmd_appinfo_process_reply), possibly on another thread, so they must
+ * only be read with the lock held. Some readers in the agent still read them
+ * without it.
  *
  * NOTE: This app limit should match the daemon's app limit set in limits.go.
  */

@@ -16,8 +16,11 @@
 #include "util_memory.h"
 #include "util_metrics.h"
 #include "util_reply.h"
+#include "util_sleep.h"
 #include "util_strings.h"
 #include "util_system.h"
+#include "util_threads.h"
+#include "util_time.h"
 
 #include "tlib_main.h"
 
@@ -32,6 +35,20 @@ typedef struct _test_app_state_t {
   bool cmd_appinfo_succeed;
   int cmd_appinfo_called;
   bool last_daemon_query_reset;
+  /*
+   * When set, a successful nr_cmd_appinfo_tx mock call sets the app to
+   * cmd_appinfo_state rather than to the global nr_cmd_appinfo_tx_state,
+   * which other tests change while test_main runs in several threads.
+   */
+  bool use_cmd_appinfo_state;
+  nrapptype_t cmd_appinfo_state;
+  /*
+   * When set, nr_cmd_appinfo_tx mock calls fail until another thread sets
+   * lock_taken_during_wait. Both threads access cmd_appinfo_called and
+   * lock_taken_during_wait only with the app locked.
+   */
+  bool fail_until_lock_taken;
+  bool lock_taken_during_wait;
 } test_app_state_t;
 
 nr_status_t nr_agent_probe_daemon_connection(void) {
@@ -532,8 +549,13 @@ nr_status_t nr_cmd_appinfo_tx(nrapp_t* app) {
     app->last_daemon_query = 0;
   }
 
+  if (p->fail_until_lock_taken && !p->lock_taken_during_wait) {
+    return NR_FAILURE;
+  }
+
   if (p->cmd_appinfo_succeed) {
-    app->state = (int)nr_cmd_appinfo_tx_state;
+    app->state = p->use_cmd_appinfo_state ? (int)p->cmd_appinfo_state
+                                          : (int)nr_cmd_appinfo_tx_state;
     return NR_SUCCESS;
   }
 
@@ -855,6 +877,201 @@ static void test_agent_find_or_add_app(void) {
   nr_free(info.appname);
   nr_free(info.security_policies_token);
   nr_free(system_host_name);
+  nr_app_info_destroy_fields(&info);
+  nr_applist_destroy(&applist);
+}
+
+static void test_wait_info_init(nr_app_info_t* info, const char* appname) {
+  nr_memset(info, 0, sizeof(*info));
+  info->version = nr_strdup("my_version");
+  info->lang = nr_strdup("my_language");
+  info->license = nr_strdup(TEST_LICENSE);
+  info->appname = nr_strdup(appname);
+  info->environment = nro_create_from_json("[]");
+  info->redirect_collector = nr_strdup("collector.newrelic.com");
+  info->security_policies_token = nr_strdup("");
+}
+
+/*
+ * Adds an unknown app to the list with the given backoff, without querying
+ * the daemon.
+ */
+static void test_wait_add_app(nrapplist_t* applist,
+                              const nr_app_info_t* info,
+                              int failed_daemon_query_count,
+                              time_t last_daemon_query) {
+  nrapp_t* app = nr_app_find_or_add_app(applist, info);
+
+  tlib_pass_if_not_null("app added", app);
+  if (NULL == app) {
+    return;
+  }
+  app->state = NR_APP_UNKNOWN;
+  app->failed_daemon_query_count = failed_daemon_query_count;
+  app->last_daemon_query = last_daemon_query;
+  nrt_mutex_unlock(&app->app_lock);
+}
+
+/*
+ * The app's state only changes through a daemon query, so the wait ends at
+ * once when the backoff allows no query before the timeout.
+ */
+static void test_agent_find_or_add_app_no_query_before_timeout(void) {
+  test_app_state_t* p = (test_app_state_t*)tlib_getspecific();
+  test_app_state_t saved = *p;
+  nrapplist_t* applist = nr_applist_create();
+  nr_app_info_t info;
+  nrapp_t* app;
+  nrtime_t start;
+  nrtime_t duration;
+  const nrtime_t timeout = 1 * NR_TIME_DIVISOR;
+
+  test_wait_info_init(&info, "appname_no_query_before_timeout");
+  /*
+   * Five failed queries put the next one
+   * NR_APP_UNKNOWN_QUERY_BACKOFF_LIMIT_SECONDS (10) seconds after the last
+   * one, well past the timeout even when the test crosses a second boundary.
+   */
+  test_wait_add_app(applist, &info, 5, time(0));
+
+  p->cmd_appinfo_succeed = false;
+  p->cmd_appinfo_called = 0;
+  p->last_daemon_query_reset = false;
+  p->fail_until_lock_taken = false;
+
+  start = nr_get_time();
+  app = nr_agent_find_or_add_app(applist, &info, NULL, timeout);
+  duration = nr_time_duration(start, nr_get_time());
+
+  tlib_pass_if_null("no query before timeout", app);
+  tlib_pass_if_int_equal("no query before timeout", 0, p->cmd_appinfo_called);
+  tlib_pass_if_true("no query before timeout: no wait", duration < timeout,
+                    "duration=" NR_TIME_FMT " timeout=" NR_TIME_FMT, duration,
+                    timeout);
+
+  *p = saved;
+  nr_app_info_destroy_fields(&info);
+  nr_applist_destroy(&applist);
+}
+
+/*
+ * When the backoff allows a query before the timeout, the agent waits for it
+ * and returns the app the query connects.
+ */
+static void test_agent_find_or_add_app_query_before_timeout(void) {
+  test_app_state_t* p = (test_app_state_t*)tlib_getspecific();
+  test_app_state_t saved = *p;
+  nrapplist_t* applist = nr_applist_create();
+  nr_app_info_t info;
+  nrapp_t* app;
+
+  test_wait_info_init(&info, "appname_query_before_timeout");
+  /*
+   * One failed query a second ago: the next one is allowed
+   * NR_APP_UNKNOWN_QUERY_BACKOFF_SECONDS (2) seconds after it, so within a
+   * second.
+   */
+  test_wait_add_app(applist, &info, 1, time(0) - 1);
+
+  p->cmd_appinfo_succeed = true;
+  p->use_cmd_appinfo_state = true;
+  p->cmd_appinfo_state = NR_APP_OK;
+  p->cmd_appinfo_called = 0;
+  p->last_daemon_query_reset = false;
+  p->fail_until_lock_taken = false;
+
+  app = nr_agent_find_or_add_app(applist, &info, NULL, 3 * NR_TIME_DIVISOR);
+
+  tlib_pass_if_not_null("query before timeout", app);
+  tlib_pass_if_int_equal("query before timeout", 1, p->cmd_appinfo_called);
+  if (NULL != app) {
+    tlib_pass_if_int_equal("query before timeout", (int)NR_APP_OK,
+                           (int)app->state);
+    nrt_mutex_unlock(&app->app_lock);
+  }
+
+  *p = saved;
+  nr_app_info_destroy_fields(&info);
+  nr_applist_destroy(&applist);
+}
+
+typedef struct _test_wait_lock_args_t {
+  nrapplist_t* applist;
+  const nr_app_info_t* info;
+  test_app_state_t* state;
+} test_wait_lock_args_t;
+
+/*
+ * Runs in a second thread. Looks the app up and locks it, as a transaction
+ * start for the same app would, until it holds the lock after the waiting
+ * thread's first daemon query.
+ */
+static void* test_wait_take_app_lock(void* arg) {
+  test_wait_lock_args_t* args = (test_wait_lock_args_t*)arg;
+  int i;
+
+  for (i = 0; i < 6000; i++) {
+    nrapp_t* app = nr_app_find_locked(args->applist, args->info);
+    bool taken = false;
+
+    if (NULL != app) {
+      if (args->state->cmd_appinfo_called > 0) {
+        args->state->lock_taken_during_wait = true;
+        taken = true;
+      }
+      nrt_mutex_unlock(&app->app_lock);
+    }
+
+    if (taken) {
+      break;
+    }
+    nr_msleep(1);
+  }
+
+  return NULL;
+}
+
+/*
+ * The agent doesn't hold the app's lock while it sleeps between queries.
+ * Queries fail until a second thread has taken the lock after the first
+ * query, so the wait only gets the app if that happens during the wait.
+ */
+static void test_agent_find_or_add_app_unlocked_while_waiting(void) {
+  test_app_state_t* p = (test_app_state_t*)tlib_getspecific();
+  test_app_state_t saved = *p;
+  nrapplist_t* applist = nr_applist_create();
+  nr_app_info_t info;
+  nrapp_t* app;
+  nrthread_t thread;
+  test_wait_lock_args_t args;
+
+  test_wait_info_init(&info, "appname_unlocked_while_waiting");
+  test_wait_add_app(applist, &info, 0, 0);
+
+  /* Every poll sends a query. */
+  p->last_daemon_query_reset = true;
+  p->cmd_appinfo_succeed = true;
+  p->use_cmd_appinfo_state = true;
+  p->cmd_appinfo_state = NR_APP_OK;
+  p->fail_until_lock_taken = true;
+  p->lock_taken_during_wait = false;
+  p->cmd_appinfo_called = 0;
+
+  args.applist = applist;
+  args.info = &info;
+  args.state = p;
+  tlib_pass_if_status_success(
+      "unlocked while waiting: thread created",
+      nrt_create(&thread, NULL, test_wait_take_app_lock, &args));
+  app = nr_agent_find_or_add_app(applist, &info, NULL, 5 * NR_TIME_DIVISOR);
+  nrt_join(thread, NULL);
+
+  tlib_pass_if_not_null("unlocked while waiting", app);
+  if (NULL != app) {
+    nrt_mutex_unlock(&app->app_lock);
+  }
+
+  *p = saved;
   nr_app_info_destroy_fields(&info);
   nr_applist_destroy(&applist);
 }
@@ -1766,6 +1983,9 @@ void test_main(void* p NRUNUSED) {
   test_find_locked_high_security_mismatch();
   test_agent_should_do_app_daemon_query();
   test_agent_find_or_add_app();
+  test_agent_find_or_add_app_no_query_before_timeout();
+  test_agent_find_or_add_app_query_before_timeout();
+  test_agent_find_or_add_app_unlocked_while_waiting();
   test_verify_id();
   test_app_consider_appinfo();
   test_app_consider_appinfo_failure();
