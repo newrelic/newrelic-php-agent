@@ -1462,6 +1462,49 @@ static void test_rejected_callable_types(void) {
   engine_destroy();
 }
 
+/*
+ * PHP 8.2 deprecated callables such as 'self::handle', and the real function
+ * reports the deprecation when it parses its argument. The agent resolves the
+ * argument too, before the real function runs, and mustn't report it again:
+ * the notice would come twice on every call, so twice per worker request. The
+ * callable is still wrapped.
+ */
+static void test_deprecated_callable_reported_once(void) {
+  zval* deprecations = NULL;
+
+  engine_create("");
+  request_start(FAKE_RETURN_ONLY);
+  tlib_php_request_eval(
+      "$deprecations = 0;"
+      "set_error_handler(function () {"
+      "  $GLOBALS['deprecations']++;"
+      "  return true;"
+      "}, E_DEPRECATED);"
+      "class DeprecatedCb {"
+      "  public static function handle() { return 1; }"
+      "  public static function run() {"
+      "    frankenphp_handle_request('self::handle');"
+      "  }"
+      "}"
+      "DeprecatedCb::run();"
+      "restore_error_handler();");
+  tlib_pass_if_int_equal("deprecated callable: the fake was entered", 1,
+                         fake.entered);
+  deprecations = tlib_php_request_eval_expr("$deprecations");
+  tlib_pass_if_long_equal(
+      "deprecated callable: reported once, by the real function", 1,
+      (NULL != deprecations && IS_LONG == Z_TYPE_P(deprecations))
+          ? Z_LVAL_P(deprecations)
+          : -1);
+  nr_php_zval_free(&deprecations);
+  tlib_pass_if_true(
+      "deprecated callable: still wrapped",
+      wraprec_has_custom_handlers(wraprec_of("'DeprecatedCb::handle'")),
+      "no wraprec with custom handlers");
+  request_end();
+  engine_destroy();
+}
+
 typedef struct {
   const char* label;
   const char* call;
@@ -5274,6 +5317,7 @@ void test_main(void* p NRUNUSED) {
   test_agent_disabled_for_request();
   test_wrapped_callable_types();
   test_rejected_callable_types();
+  test_deprecated_callable_reported_once();
   test_invalid_argument();
   test_called_outside_worker_mode();
   test_classic_runs_keep_their_transaction();
