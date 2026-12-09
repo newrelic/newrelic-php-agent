@@ -62,7 +62,15 @@
  *    application's state.
  *  - A transaction unlocks the application after nr_txn_begin and keeps the
  *    pointer (NRPRG_SHARED(app)) for the rest of the request. It later reads
- *    fields such as the entity name and guid without the lock.
+ *    fields of the application without the lock.
+ *
+ * Only the pointer itself and the fields set when the application is created
+ * (such as entity_name and host_name) are safe to read without the lock. All
+ * other fields, such as entity_guid, connect_reply, agent_run_id and the
+ * rules, are freed and replaced when a CONNECTED appinfo reply is processed
+ * (nr_cmd_appinfo_process_reply), possibly on another thread, so they must
+ * only be read with the lock held. Some readers in the agent still read them
+ * without it.
  *
  * NOTE: This app limit should match the daemon's app limit set in limits.go.
  */
