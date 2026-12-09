@@ -7739,6 +7739,70 @@ static void test_get_current_context(void) {
   nr_txn_destroy(&txn);
 }
 
+static void test_get_current_segment_with_idx(void) {
+  nrapp_t app = {.state = NR_APP_OK};
+  nrtxnopt_t opts = {0};
+  nrtxn_t* txn;
+  nr_segment_t* seg_a;
+  nr_segment_t* seg_b;
+  int idx_a;
+  int idx_b;
+
+  /*
+   * Test : Bad parameters.
+   */
+  tlib_pass_if_null("A NULL txn has no current segment",
+                    nr_txn_get_current_segment_with_idx(NULL, 0));
+  tlib_pass_if_null("A NULL txn has no current segment on a context",
+                    nr_txn_get_current_segment_with_idx(NULL, 1));
+
+  txn = nr_txn_begin(&app, &opts, NULL, NULL);
+  tlib_pass_if_int_equal("A new transaction is in the main PHP context", 0,
+                         txn->current_php_context_idx);
+  idx_a = nr_string_add(txn->trace_strings, "context_a");
+  idx_b = nr_string_add(txn->trace_strings, "context_b");
+
+  /*
+   * Test : Index 0 is the main context.
+   */
+  tlib_pass_if_ptr_equal("Index 0 is the current segment of the main context",
+                         nr_txn_get_current_segment(txn, NULL),
+                         nr_txn_get_current_segment_with_idx(txn, 0));
+  tlib_pass_if_ptr_equal("The root is the current segment of the main context",
+                         txn->segment_root,
+                         nr_txn_get_current_segment_with_idx(txn, 0));
+
+  /*
+   * Test : A context without a stack has no current segment.
+   */
+  tlib_pass_if_null("A context that has no stack has no current segment",
+                    nr_txn_get_current_segment_with_idx(txn, idx_a));
+  tlib_pass_if_null("The same by string",
+                    nr_txn_get_current_segment(txn, "context_a"));
+
+  /*
+   * Test : Segments on two contexts, read back in turn.
+   */
+  seg_a = nr_segment_start(txn, txn->segment_root, "context_a");
+  seg_b = nr_segment_start(txn, txn->segment_root, "context_b");
+  tlib_pass_if_ptr_equal("Context a has its segment", seg_a,
+                         nr_txn_get_current_segment_with_idx(txn, idx_a));
+  tlib_pass_if_ptr_equal("Context b has its segment", seg_b,
+                         nr_txn_get_current_segment_with_idx(txn, idx_b));
+  tlib_pass_if_ptr_equal("Context a again", seg_a,
+                         nr_txn_get_current_segment_with_idx(txn, idx_a));
+  tlib_pass_if_ptr_equal("The same by string", seg_a,
+                         nr_txn_get_current_segment(txn, "context_a"));
+
+  /*
+   * Test : An index that is not in the string pool has no stack.
+   */
+  tlib_pass_if_null("An index that was never used has no current segment",
+                    nr_txn_get_current_segment_with_idx(txn, 9999));
+
+  nr_txn_destroy(&txn);
+}
+
 static void test_current_async_context_tracking(void) {
   nrapp_t app = {.state = NR_APP_OK};
   nrtxnopt_t opts = {0};
@@ -7806,6 +7870,7 @@ static void test_force_current_segment(void) {
   nr_segment_t* segment_2;
   nr_segment_t segment_stacked = {0};
   nr_segment_t* segment_async;
+  int async_idx;
 
   /*
    * Setup and start txn.
@@ -7826,6 +7891,7 @@ static void test_force_current_segment(void) {
   tlib_pass_if_ptr_equal(
       "segment_async is the current segment on async context", segment_async,
       nr_txn_get_current_segment(txn, "async"));
+  async_idx = nr_string_find(txn->trace_strings, "async");
 
   /*
    * Forcing a current segment must change the current segment on the
@@ -7840,6 +7906,12 @@ static void test_force_current_segment(void) {
   tlib_pass_if_ptr_equal(
       "segment_async is the current segment on async context", segment_async,
       nr_txn_get_current_segment(txn, "async"));
+  tlib_pass_if_ptr_equal(
+      "segment_stacked is the current segment on the main context by index",
+      &segment_stacked, nr_txn_get_current_segment_with_idx(txn, 0));
+  tlib_pass_if_ptr_equal(
+      "segment_async is the current segment on the async context by index",
+      segment_async, nr_txn_get_current_segment_with_idx(txn, async_idx));
 
   /*
    * Creating a segment on the default context parents this segment with
@@ -7866,6 +7938,9 @@ static void test_force_current_segment(void) {
   tlib_pass_if_ptr_equal(
       "segment_async is the current segment on async context", segment_async,
       nr_txn_get_current_segment(txn, "async"));
+  tlib_pass_if_ptr_equal(
+      "segment_1 is the current segment on the main context by index",
+      segment_1, nr_txn_get_current_segment_with_idx(txn, 0));
 
   nr_segment_children_deinit(&segment_stacked.children);
   nr_txn_destroy(&txn);
@@ -9793,6 +9868,7 @@ void test_main(void* p NRUNUSED) {
   test_should_create_span_events();
   test_parent_stacks();
   test_get_current_context();
+  test_get_current_segment_with_idx();
   test_current_async_context_tracking();
   test_force_current_segment();
   test_txn_is_sampled();

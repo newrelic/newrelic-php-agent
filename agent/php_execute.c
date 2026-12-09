@@ -1565,6 +1565,7 @@ void nr_php_execute_internal(zend_execute_data* execute_data,
   nrtime_t duration = 0;
   zend_function* func = NULL;
   nr_segment_t* segment;
+  nrtxn_t* txn;
 
   if (nrunlikely(!nr_php_recording(TSRMLS_C))) {
     CALL_ORIGINAL;
@@ -1596,8 +1597,12 @@ void nr_php_execute_internal(zend_execute_data* execute_data,
   if (nrunlikely(NR_PHP_PROCESS_GLOBALS(special_flags).show_executes)) {
     nr_php_show_exec_internal(NR_EXECUTE_ORIG_ARGS_OVERWRITE, func TSRMLS_CC);
   }
-  segment = nr_segment_start(NRPRG(txn), NRPRG_SHARED(fiber_parent_segment),
-                             NRPRG_SHARED(current_php_context));
+  /* Only used for the next statement: the original function can end the
+   * transaction. */
+  txn = NRPRG(txn);
+  segment = nr_segment_start_with_idx(
+      txn, NRPRG_SHARED(fiber_parent_segment),
+      (NULL != txn) ? txn->current_php_context_idx : 0);
   NRPRG_SHARED(fiber_parent_segment) = NULL;
 
   CALL_ORIGINAL;
@@ -1912,6 +1917,7 @@ static void nr_php_observer_attempt_call_cufa_handler(NR_EXECUTE_PROTO) {
 
 static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   nr_segment_t* segment = NULL;
+  nrtxn_t* txn;
   nruserfn_t* wraprec = NULL;
   nrtime_t txn_start_time = 0;
   int zcaught = 0;
@@ -1939,8 +1945,12 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   }
   wraprec = nr_php_get_wraprec(execute_data->func);
 
-  segment = nr_segment_start(NRPRG(txn), NRPRG_SHARED(fiber_parent_segment),
-                             NRPRG_SHARED(current_php_context));
+  /* Only used for the next statement: the original function can end the
+   * transaction. */
+  txn = NRPRG(txn);
+  segment = nr_segment_start_with_idx(
+      txn, NRPRG_SHARED(fiber_parent_segment),
+      (NULL != txn) ? txn->current_php_context_idx : 0);
   NRPRG_SHARED(fiber_parent_segment) = NULL;
 
   if (nrunlikely(NULL == segment)) {
