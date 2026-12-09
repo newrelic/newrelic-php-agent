@@ -1576,9 +1576,9 @@ void nr_php_execute_internal(zend_execute_data* execute_data,
   if (nrunlikely(NR_PHP_PROCESS_GLOBALS(special_flags).show_executes)) {
     nr_php_show_exec_internal(NR_EXECUTE_ORIG_ARGS_OVERWRITE, func TSRMLS_CC);
   }
-  segment = nr_segment_start_with_idx(NRPRG(txn),
-                                      NRPRG_SHARED(fiber_parent_segment),
-                                      nr_php_txn_php_context_idx(NRPRG(txn)));
+  segment = nr_segment_start_with_idx(
+      NRPRG(txn), NRPRG_SHARED(fiber_parent_segment),
+      (NULL != NRPRG(txn)) ? NRPRG(txn)->current_php_context_idx : 0);
   NRPRG_SHARED(fiber_parent_segment) = NULL;
 
   CALL_ORIGINAL;
@@ -1920,9 +1920,9 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   }
   wraprec = nr_php_get_wraprec(execute_data->func);
 
-  segment = nr_segment_start_with_idx(NRPRG(txn),
-                                      NRPRG_SHARED(fiber_parent_segment),
-                                      nr_php_txn_php_context_idx(NRPRG(txn)));
+  segment = nr_segment_start_with_idx(
+      NRPRG(txn), NRPRG_SHARED(fiber_parent_segment),
+      (NULL != NRPRG(txn)) ? NRPRG(txn)->current_php_context_idx : 0);
   NRPRG_SHARED(fiber_parent_segment) = NULL;
 
   if (nrunlikely(NULL == segment)) {

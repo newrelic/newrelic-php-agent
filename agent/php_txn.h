@@ -107,36 +107,6 @@ extern void nr_php_txn_create_packages_major_metrics(nrtxn_t* txn);
 extern nrobj_t* nr_php_txn_get_log_forwarding_labels(nrobj_t* labels);
 
 /*
- * Purpose : Get the pooled string index, in the string pool of the
- *           transaction, of the PHP context (main or a fiber) PHP is executing
- *           in.
- *
- * Params  : 1. The transaction, or NULL.
- *
- * Note    : The index is looked up the first time it is needed in a
- *           transaction: a transaction can be started while PHP is running in
- *           a fiber, and its string pool does not contain the context. A
- *           fiber switch sets the index of the transaction directly.
- *
- * Returns : The index, 0 for the main context or when there is no transaction.
- */
-static inline int nr_php_txn_php_context_idx(nrtxn_t* txn) {
-  if (NULL == txn) {
-    return 0;
-  }
-
-  if (nrunlikely(txn->current_php_context_idx < 0)) {
-    txn->current_php_context_idx
-        = (NULL == NRPRG_SHARED(current_php_context))
-              ? 0
-              : nr_string_add(txn->trace_strings,
-                              NRPRG_SHARED(current_php_context));
-  }
-
-  return txn->current_php_context_idx;
-}
-
-/*
  * Purpose : Get a pointer to the currently-executing segment for a given
  *           async context.
  *
@@ -179,8 +149,8 @@ static inline int nr_php_txn_php_context_idx(nrtxn_t* txn) {
  */
 static inline nr_segment_t* nr_php_txn_get_current_segment_php_context(
     nrtxn_t* txn) {
-  return nr_txn_get_current_segment_with_idx(txn,
-                                             nr_php_txn_php_context_idx(txn));
+  return nr_txn_get_current_segment_with_idx(
+      txn, (NULL != txn) ? txn->current_php_context_idx : 0);
 }
 
 #endif /* PHP_TXN_HDR */

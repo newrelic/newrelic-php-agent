@@ -7722,7 +7722,7 @@ static void test_get_current_segment_with_idx(void) {
                     nr_txn_get_current_segment_with_idx(NULL, 1));
 
   txn = nr_txn_begin(&app, &opts, NULL, NULL);
-  tlib_pass_if_int_equal("A new transaction has no PHP context index", -1,
+  tlib_pass_if_int_equal("A new transaction is in the main PHP context", 0,
                          txn->current_php_context_idx);
   idx_a = nr_string_add(txn->trace_strings, "context_a");
   idx_b = nr_string_add(txn->trace_strings, "context_b");
@@ -7835,6 +7835,7 @@ static void test_force_current_segment(void) {
   nr_segment_t* segment_2;
   nr_segment_t segment_stacked = {0};
   nr_segment_t* segment_async;
+  int async_idx;
 
   /*
    * Setup and start txn.
@@ -7855,6 +7856,7 @@ static void test_force_current_segment(void) {
   tlib_pass_if_ptr_equal(
       "segment_async is the current segment on async context", segment_async,
       nr_txn_get_current_segment(txn, "async"));
+  async_idx = nr_string_find(txn->trace_strings, "async");
 
   /*
    * Forcing a current segment must change the current segment on the
@@ -7869,6 +7871,12 @@ static void test_force_current_segment(void) {
   tlib_pass_if_ptr_equal(
       "segment_async is the current segment on async context", segment_async,
       nr_txn_get_current_segment(txn, "async"));
+  tlib_pass_if_ptr_equal(
+      "segment_stacked is the current segment on the main context by index",
+      &segment_stacked, nr_txn_get_current_segment_with_idx(txn, 0));
+  tlib_pass_if_ptr_equal(
+      "segment_async is the current segment on the async context by index",
+      segment_async, nr_txn_get_current_segment_with_idx(txn, async_idx));
 
   /*
    * Creating a segment on the default context parents this segment with
@@ -7895,6 +7903,9 @@ static void test_force_current_segment(void) {
   tlib_pass_if_ptr_equal(
       "segment_async is the current segment on async context", segment_async,
       nr_txn_get_current_segment(txn, "async"));
+  tlib_pass_if_ptr_equal(
+      "segment_1 is the current segment on the main context by index",
+      segment_1, nr_txn_get_current_segment_with_idx(txn, 0));
 
   nr_segment_children_deinit(&segment_stacked.children);
   nr_txn_destroy(&txn);

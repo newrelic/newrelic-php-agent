@@ -302,11 +302,11 @@ typedef struct _nrtxn_t {
 
   /*
    * Pooled string index (in trace_strings) of the PHP context (main or a fiber)
-   * the agent is executing in, 0 for the main context, or -1 when it has not
-   * been looked up in this transaction. It follows the PHP context, not the
-   * segment stacks like current_async_context does. It is kept per
-   * transaction because the string pool is: a transaction that is ended and
-   * started again, in a fiber or not, gets a new pool and starts with -1.
+   * the agent is executing in, or 0 for the main context. It follows the PHP
+   * context, not the segment stacks like current_async_context does. It is
+   * kept per transaction because the string pool is: a transaction that is
+   * ended and started again, in a fiber or not, gets a new pool, and the index
+   * is set again for the new one.
    */
   int current_php_context_idx;
 
@@ -1106,6 +1106,9 @@ extern const char* nr_txn_get_current_context(nrtxn_t* txn);
  *
  * Returns : A pointer to the active segment.
  */
+extern nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
+                                                const char* async_context);
+
 /*
  * Purpose : Get a pointer to the segment executing in a given async context,
  *           for a caller that has the pooled string index of the context, so
@@ -1121,9 +1124,6 @@ extern const char* nr_txn_get_current_context(nrtxn_t* txn);
 extern nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
                                                          int async_context_idx);
 
-extern nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
-                                                const char* async_context);
-
 /*
  * Purpose : Get a pointer to the currently-executing segment for a given
  *           async context.
@@ -1137,7 +1137,8 @@ extern nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
  */
 static inline nr_segment_t* nr_txn_get_current_segment_txn_context(
     nrtxn_t* txn) {
-  return nr_txn_get_current_segment(txn, nr_txn_get_current_context(txn));
+  return nr_txn_get_current_segment_with_idx(
+      txn, (NULL != txn) ? txn->current_async_context : 0);
 }
 
 /*

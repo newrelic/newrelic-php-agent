@@ -352,7 +352,8 @@ extern const char* nr_segment_get_context(nr_segment_t* segment);
  * segment with the current txn context.
  */
 #define NR_SEGMENT_START_WITH_TXN_CONTEXT(txn) \
-  nr_segment_start(txn, NULL, nr_txn_get_current_context(txn))
+  nr_segment_start_with_idx(                   \
+      txn, NULL, (NULL != (txn)) ? (txn)->current_async_context : 0)
 
 /*
  * Purpose : Start an already allocated segment.

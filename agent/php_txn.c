@@ -1046,6 +1046,16 @@ nr_status_t nr_php_txn_begin(const char* appnames,
     return NR_FAILURE;
   }
 
+  /*
+   * The string pool, and so the index of the PHP context in it, belongs to the
+   * transaction: when this transaction was started while PHP is running in a
+   * fiber, the fiber's context has to be added to its pool.
+   */
+  if (NULL != NRPRG_SHARED(current_php_context)) {
+    NRPRG(txn)->current_php_context_idx = nr_string_add(
+        NRPRG(txn)->trace_strings, NRPRG_SHARED(current_php_context));
+  }
+
   nr_php_txn_send_metrics_once(NRPRG(txn) TSRMLS_CC);
 
 #if ZEND_MODULE_API_NO < ZEND_8_0_X_API_NO \

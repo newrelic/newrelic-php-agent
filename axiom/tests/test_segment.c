@@ -490,6 +490,11 @@ static void test_segment_start_with_idx(void) {
                          a1, nr_txn_get_current_segment(txn, "async_a"));
   tlib_pass_if_ptr_equal("The main context is not affected", main_segment,
                          nr_txn_get_current_segment_with_idx(txn, 0));
+  tlib_pass_if_int_equal("The stack of context a is cached", idx_a,
+                         txn->cached_stack_idx);
+  tlib_pass_if_ptr_equal("The cached stack is the one of context a",
+                         nr_hashmap_index_get(txn->parent_stacks, idx_a),
+                         txn->cached_stack);
 
   /*
    * Test : Segments started on several contexts in turn, which makes the stack
@@ -506,6 +511,11 @@ static void test_segment_start_with_idx(void) {
       "The first segment of another context is parented to "
       "main",
       main_segment, b1->parent);
+  tlib_pass_if_int_equal("The cache follows the context used last", idx_b,
+                         txn->cached_stack_idx);
+  tlib_pass_if_ptr_equal("The cached stack is the one of context b",
+                         nr_hashmap_index_get(txn->parent_stacks, idx_b),
+                         txn->cached_stack);
   tlib_pass_if_ptr_equal("Context b has its own current segment", b1,
                          nr_txn_get_current_segment_with_idx(txn, idx_b));
   tlib_pass_if_ptr_equal("Context a keeps its current segment", a2,
@@ -535,6 +545,9 @@ static void test_segment_start_with_idx(void) {
   nr_segment_end(&a2);
   tlib_pass_if_ptr_equal("Context a reverts to its first segment", a1,
                          nr_txn_get_current_segment_with_idx(txn, idx_a));
+  tlib_pass_if_ptr_equal("The cached stack is still the one of context a",
+                         nr_hashmap_index_get(txn->parent_stacks, idx_a),
+                         txn->cached_stack);
   tlib_pass_if_ptr_equal("The main context is not affected", main_segment,
                          nr_txn_get_current_segment_with_idx(txn, 0));
 
@@ -629,6 +642,18 @@ static void test_segment_start_with_context_macros(void) {
   tlib_pass_if_not_null("TXN_CONTEXT macro creates a segment", child);
   tlib_pass_if_str_equal("TXN_CONTEXT macro uses current txn context",
                          "fiber_ctx", nr_segment_get_context(child));
+  tlib_pass_if_null("TXN_CONTEXT macro does not start a segment on a NULL txn",
+                    NR_SEGMENT_START_WITH_TXN_CONTEXT((nrtxn_t*)NULL));
+
+  /*
+   * Test : NR_SEGMENT_START_WITH_TXN_CONTEXT in the main context.
+   */
+  nr_segment_end(&child);
+  txn->current_async_context = 0;
+  child = NR_SEGMENT_START_WITH_TXN_CONTEXT(txn);
+  tlib_pass_if_not_null("TXN_CONTEXT macro creates a segment on main", child);
+  tlib_pass_if_null("TXN_CONTEXT macro uses the main context",
+                    nr_segment_get_context(child));
 
   nr_txn_destroy(&txn);
 }

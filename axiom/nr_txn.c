@@ -579,7 +579,7 @@ nrtxn_t* nr_txn_begin(nrapp_t* app,
   nt->parent_stacks
       = nr_hashmap_create((nr_hashmap_dtor_func_t)nr_txn_destroy_parent_stack);
   nt->current_async_context = 0;
-  nt->current_php_context_idx = -1;
+  nt->current_php_context_idx = 0;
 
   /*
    * Install the root segment
@@ -3226,6 +3226,9 @@ const char* nr_txn_get_current_context(nrtxn_t* txn) {
  *
  * Returns : The stack, or NULL if the context has none. The last stack
  *           found is cached in the transaction.
+ *
+ * Note    : The cache keeps the pointer of a stack, so a stack must not be
+ *           removed from parent_stacks while the transaction is live.
  */
 static inline nr_stack_t* nr_txn_get_context_stack(nrtxn_t* txn, int idx) {
   nr_stack_t* stack;
@@ -3275,27 +3278,20 @@ nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
 
 nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
                                          const char* async_context) {
+  int async_context_idx = 0;
+
   if (nrunlikely(NULL == txn)) {
     return NULL;
   }
 
   if (async_context) {
-    int async_context_idx = nr_string_find(txn->trace_strings, async_context);
+    async_context_idx = nr_string_find(txn->trace_strings, async_context);
     if (0 == async_context_idx) {
       return NULL;
     }
-
-    return nr_stack_get_top(
-        nr_hashmap_index_get(txn->parent_stacks, (uint64_t)async_context_idx));
   }
 
-  /* This is ONLY ever set with non-OAPI and PHPs less than 8. Do not assume or
-   * use force_current_segment with PHPs >= 8.0 */
-  if (txn->force_current_segment) {
-    return txn->force_current_segment;
-  }
-
-  return nr_stack_get_top(&txn->default_parent_stack);
+  return nr_txn_get_current_segment_with_idx(txn, async_context_idx);
 }
 
 void nr_txn_set_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
