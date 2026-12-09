@@ -432,6 +432,133 @@ static void test_segment_start_async(void) {
   nr_txn_destroy(&txn);
 }
 
+static void test_segment_start_with_idx(void) {
+  nr_segment_t* main_segment;
+  nr_segment_t* a1;
+  nr_segment_t* a2;
+  nr_segment_t* a3;
+  nr_segment_t* b1;
+  nr_segment_t* c1;
+  nr_segment_t* parent;
+  int idx_a;
+  int idx_b;
+  int idx_c;
+  nrtxn_t* txn = new_txn(0);
+
+  txn->status.recording = 1;
+  idx_a = nr_string_add(txn->trace_strings, "async_a");
+  idx_b = nr_string_add(txn->trace_strings, "async_b");
+  idx_c = nr_string_add(txn->trace_strings, "async_c");
+
+  /*
+   * Test : Bad parameters.
+   */
+  tlib_pass_if_null("Starting a segment on a NULL txn must not succeed",
+                    nr_segment_start_with_idx(NULL, NULL, idx_a));
+  tlib_pass_if_bool_equal("Initializing a NULL segment must not succeed", false,
+                          nr_segment_init_with_idx(NULL, txn, NULL, idx_a));
+
+  /*
+   * Test : Index 0 is the main context, like a NULL async context.
+   */
+  main_segment = nr_segment_start_with_idx(txn, NULL, 0);
+  tlib_pass_if_not_null("Starting a segment on the main context must succeed",
+                        main_segment);
+  tlib_pass_if_int_equal("A segment on the main context has no async context",
+                         0, main_segment->async_context);
+  tlib_pass_if_ptr_equal(
+      "The segment on the main context is the current one on the main context",
+      main_segment, nr_txn_get_current_segment_with_idx(txn, 0));
+  tlib_pass_if_ptr_equal(
+      "The main context has the same current segment by index and by string",
+      nr_txn_get_current_segment(txn, NULL),
+      nr_txn_get_current_segment_with_idx(txn, 0));
+
+  /*
+   * Test : The first segment of an async context is parented to the current
+   *        segment of the main context and is the current segment of its own
+   *        context only.
+   */
+  a1 = nr_segment_start_with_idx(txn, NULL, idx_a);
+  tlib_pass_if_int_equal("The segment has the async context of the index",
+                         idx_a, a1->async_context);
+  tlib_pass_if_ptr_equal("The first segment of a context is parented to main",
+                         main_segment, a1->parent);
+  tlib_pass_if_ptr_equal("The segment is current on its context", a1,
+                         nr_txn_get_current_segment_with_idx(txn, idx_a));
+  tlib_pass_if_ptr_equal("The context has the same current segment by string",
+                         a1, nr_txn_get_current_segment(txn, "async_a"));
+  tlib_pass_if_ptr_equal("The main context is not affected", main_segment,
+                         nr_txn_get_current_segment_with_idx(txn, 0));
+
+  /*
+   * Test : Segments started on several contexts in turn, which makes the stack
+   *        of the context used last change every time.
+   */
+  a2 = nr_segment_start_with_idx(txn, NULL, idx_a);
+  tlib_pass_if_ptr_equal(
+      "The second segment of a context is parented to the "
+      "first one",
+      a1, a2->parent);
+
+  b1 = nr_segment_start_with_idx(txn, NULL, idx_b);
+  tlib_pass_if_ptr_equal(
+      "The first segment of another context is parented to "
+      "main",
+      main_segment, b1->parent);
+  tlib_pass_if_ptr_equal("Context b has its own current segment", b1,
+                         nr_txn_get_current_segment_with_idx(txn, idx_b));
+  tlib_pass_if_ptr_equal("Context a keeps its current segment", a2,
+                         nr_txn_get_current_segment_with_idx(txn, idx_a));
+
+  a3 = nr_segment_start_with_idx(txn, NULL, idx_a);
+  tlib_pass_if_ptr_equal("Back on context a, the parent is the segment of a",
+                         a2, a3->parent);
+  tlib_pass_if_ptr_equal("Context b is not affected by a segment on a", b1,
+                         nr_txn_get_current_segment_with_idx(txn, idx_b));
+
+  /*
+   * Test : Ending segments on interleaved contexts.
+   */
+  nr_segment_end(&a3);
+  tlib_pass_if_ptr_equal("Ending a segment on a reverts a to its parent", a2,
+                         nr_txn_get_current_segment_with_idx(txn, idx_a));
+  tlib_pass_if_ptr_equal("Ending a segment on a does not affect b", b1,
+                         nr_txn_get_current_segment_with_idx(txn, idx_b));
+
+  nr_segment_end(&b1);
+  tlib_pass_if_null("Context b has no segment once its only segment ended",
+                    nr_txn_get_current_segment_with_idx(txn, idx_b));
+  tlib_pass_if_ptr_equal("Ending the segment of b does not affect a", a2,
+                         nr_txn_get_current_segment_with_idx(txn, idx_a));
+
+  nr_segment_end(&a2);
+  tlib_pass_if_ptr_equal("Context a reverts to its first segment", a1,
+                         nr_txn_get_current_segment_with_idx(txn, idx_a));
+  tlib_pass_if_ptr_equal("The main context is not affected", main_segment,
+                         nr_txn_get_current_segment_with_idx(txn, 0));
+
+  /*
+   * Test : An explicit parent on a context without a stack makes the segment
+   *        the current one of the context.
+   */
+  parent = nr_segment_start_with_idx(txn, NULL, 0);
+  c1 = nr_segment_start_with_idx(txn, parent, idx_c);
+  tlib_pass_if_ptr_equal("The segment has the explicit parent", parent,
+                         c1->parent);
+  tlib_pass_if_ptr_equal("The segment is current on its new context", c1,
+                         nr_txn_get_current_segment_with_idx(txn, idx_c));
+
+  /*
+   * Test : Not recording.
+   */
+  txn->status.recording = 0;
+  tlib_pass_if_null("Starting a segment while not recording must not succeed",
+                    nr_segment_start_with_idx(txn, NULL, idx_a));
+
+  nr_txn_destroy(&txn);
+}
+
 static void test_segment_get_context(void) {
   nrtxn_t* txn = new_txn(0);
   nr_segment_t no_txn_seg = {.txn = NULL, .async_context = 0};
@@ -3386,6 +3513,7 @@ void test_main(void* p NRUNUSED) {
   test_segment_new_txn_with_segment_root();
   test_segment_start();
   test_segment_start_async();
+  test_segment_start_with_idx();
   test_segment_get_context();
   test_segment_start_with_context_macros();
   test_set_name();

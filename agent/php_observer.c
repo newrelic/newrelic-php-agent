@@ -288,14 +288,16 @@ static inline void nr_fiber_set_contexts(zend_fiber_context* zfc) {
     NRPRG_SHARED(fiber_context_string)[0] = '\0';
     if (nrlikely(NULL != txn)) {
       txn->current_async_context = 0;
+      txn->current_php_context_idx = 0;
     }
   } else {
     snprintf(NRPRG_SHARED(fiber_context_string),
              sizeof(NRPRG_SHARED(fiber_context_string)), "%p", zfc);
     NRPRG_SHARED(current_php_context) = NRPRG_SHARED(fiber_context_string);
     if (nrlikely(NULL != txn)) {
-      txn->current_async_context = nr_string_add(
+      txn->current_php_context_idx = nr_string_add(
           txn->trace_strings, NRPRG_SHARED(current_php_context));
+      txn->current_async_context = txn->current_php_context_idx;
     }
   }
 }

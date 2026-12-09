@@ -6,6 +6,7 @@
 #include "tlib_php.h"
 
 #include "php_agent.h"
+#include "php_txn.h"
 #include "php_txn_private.h"
 
 #define LIBRARY_NAME "vendor_name/package_name"
@@ -259,10 +260,78 @@ static void test_nr_php_txn_create_packages_major_metrics() {
   tlib_php_request_end();
 }
 
+static void test_nr_php_txn_php_context_idx(void) {
+  nrapp_t app = {.state = NR_APP_OK};
+  nrtxnopt_t opts = {0};
+  nrtxn_t* txn;
+  int fiber_idx;
+  const char* fiber_context = "0x7f0000001000";
+
+  tlib_php_request_start();
+
+  /*
+   * Test : Bad parameters.
+   */
+  tlib_pass_if_int_equal("A NULL transaction is in the main context", 0,
+                         nr_php_txn_php_context_idx(NULL));
+
+  /*
+   * Test : In the main context the index is 0, and it is looked up once.
+   */
+  NRPRG_SHARED(current_php_context) = NULL;
+  txn = nr_txn_begin(&app, &opts, NULL, NULL);
+  tlib_pass_if_int_equal("A new transaction has not looked up the context", -1,
+                         txn->current_php_context_idx);
+  tlib_pass_if_int_equal("The main context has the index 0", 0,
+                         nr_php_txn_php_context_idx(txn));
+  tlib_pass_if_int_equal("The index is kept in the transaction", 0,
+                         txn->current_php_context_idx);
+  nr_txn_destroy(&txn);
+
+  /*
+   * Test : A transaction that starts while PHP runs in a fiber looks up the
+   *        context of the fiber in its own string pool, the first time the
+   *        index is needed.
+   */
+  NRPRG_SHARED(current_php_context) = fiber_context;
+  txn = nr_txn_begin(&app, &opts, NULL, NULL);
+  tlib_pass_if_int_equal("The context is not in the pool", 0,
+                         nr_string_find(txn->trace_strings, fiber_context));
+  fiber_idx = nr_php_txn_php_context_idx(txn);
+  tlib_pass_if_true("The fiber context has an index", fiber_idx > 0,
+                    "fiber_idx=%d", fiber_idx);
+  tlib_pass_if_int_equal("The index is the one of the string pool",
+                         nr_string_find(txn->trace_strings, fiber_context),
+                         fiber_idx);
+  tlib_pass_if_int_equal("The index is kept in the transaction", fiber_idx,
+                         txn->current_php_context_idx);
+  tlib_pass_if_int_equal("The index is the same the second time", fiber_idx,
+                         nr_php_txn_php_context_idx(txn));
+  tlib_pass_if_null("The current segment of the fiber has no stack",
+                    nr_php_txn_get_current_segment_php_context(txn));
+  nr_txn_destroy(&txn);
+
+  /*
+   * Test : The next transaction in the same fiber has its own pool and its own
+   *        index.
+   */
+  txn = nr_txn_begin(&app, &opts, NULL, NULL);
+  tlib_pass_if_int_equal("The new transaction has not looked up the context",
+                         -1, txn->current_php_context_idx);
+  fiber_idx = nr_php_txn_php_context_idx(txn);
+  tlib_pass_if_int_equal("The index is the one of the new string pool",
+                         nr_string_find(txn->trace_strings, fiber_context),
+                         fiber_idx);
+  nr_txn_destroy(&txn);
+
+  NRPRG_SHARED(current_php_context) = NULL;
+  tlib_php_request_end();
+}
 
 void test_main(void* p NRUNUSED) {
   tlib_php_engine_create("");
   test_nr_php_txn_php_package_create_major_metric();
   test_nr_php_txn_create_packages_major_metrics();
+  test_nr_php_txn_php_context_idx();
   tlib_php_engine_destroy();
 }

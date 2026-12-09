@@ -579,6 +579,7 @@ nrtxn_t* nr_txn_begin(nrapp_t* app,
   nt->parent_stacks
       = nr_hashmap_create((nr_hashmap_dtor_func_t)nr_txn_destroy_parent_stack);
   nt->current_async_context = 0;
+  nt->current_php_context_idx = -1;
 
   /*
    * Install the root segment
@@ -3217,6 +3218,49 @@ const char* nr_txn_get_current_context(nrtxn_t* txn) {
   return nr_string_get(txn->trace_strings, txn->current_async_context);
 }
 
+/*
+ * Purpose : Get the stack of segments of an async context.
+ *
+ * Params  : 1. The transaction, not NULL.
+ *           2. The index of the async context in txn->trace_strings, not 0.
+ *
+ * Returns : The stack, or NULL if the context has none. The last stack
+ *           found is cached in the transaction.
+ */
+static inline nr_stack_t* nr_txn_get_context_stack(nrtxn_t* txn, int idx) {
+  nr_stack_t* stack;
+
+  if (idx == txn->cached_stack_idx && NULL != txn->cached_stack) {
+    return txn->cached_stack;
+  }
+
+  stack = (nr_stack_t*)nr_hashmap_index_get(txn->parent_stacks, (uint64_t)idx);
+  if (NULL != stack) {
+    txn->cached_stack_idx = idx;
+    txn->cached_stack = stack;
+  }
+  return stack;
+}
+
+nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
+                                                  int async_context_idx) {
+  if (nrunlikely(NULL == txn)) {
+    return NULL;
+  }
+
+  if (async_context_idx) {
+    return nr_stack_get_top(nr_txn_get_context_stack(txn, async_context_idx));
+  }
+
+  /* This is ONLY ever set with non-OAPI and PHPs less than 8. Do not assume or
+   * use force_current_segment with PHPs >= 8.0 */
+  if (txn->force_current_segment) {
+    return txn->force_current_segment;
+  }
+
+  return nr_stack_get_top(&txn->default_parent_stack);
+}
+
 nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
                                          const char* async_context) {
   if (nrunlikely(NULL == txn)) {
@@ -3252,7 +3296,7 @@ void nr_txn_set_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
 
   if (segment->async_context) {
     key = (uint64_t)segment->async_context;
-    stack = (nr_stack_t*)nr_hashmap_index_get(txn->parent_stacks, key);
+    stack = nr_txn_get_context_stack(txn, segment->async_context);
 
     if (NULL == stack) {
       stack = nr_malloc(sizeof(nr_stack_t));
@@ -3268,6 +3312,8 @@ void nr_txn_set_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
         nr_free(stack);
         return;
       }
+      txn->cached_stack_idx = segment->async_context;
+      txn->cached_stack = stack;
     }
     txn->current_async_context = segment->async_context;
   } else {
@@ -3286,9 +3332,7 @@ void nr_txn_retire_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
 
   if (segment->async_context) {
     nr_stack_remove_topmost(
-        (nr_stack_t*)nr_hashmap_index_get(txn->parent_stacks,
-                                          (uint64_t)segment->async_context),
-        segment);
+        nr_txn_get_context_stack(txn, segment->async_context), segment);
 
     if (NULL != segment->parent) {
       txn->current_async_context = segment->parent->async_context;

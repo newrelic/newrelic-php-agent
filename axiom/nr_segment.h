@@ -310,6 +310,28 @@ extern nr_segment_t* nr_segment_start(nrtxn_t* txn,
                                       const char* async_context);
 
 /*
+ * Purpose : Allocate and start a segment within a transaction's trace, for a
+ *           caller that has the pooled string index of the async
+ *           context, so the context string does not have to be hashed and
+ *           searched again for every segment.
+ *
+ * Params  : 1. The current transaction.
+ *           2. The pointer of this segment's parent, NULL if no explicit parent
+ *              is known at the time of this call.
+ *           3. The index of the async context in txn->trace_strings, or 0 for
+ *              a segment that is not asynchronous.
+ *
+ * Note    : The parenting and the current segment of the contexts follow
+ *           nr_segment_start() with the string of the index. The index belongs
+ *           to the string pool of the given transaction.
+ *
+ * Returns : A segment.
+ */
+extern nr_segment_t* nr_segment_start_with_idx(nrtxn_t* txn,
+                                               nr_segment_t* parent,
+                                               int async_context_idx);
+
+/*
  * Purpose : Get a the string value of a given segment async context
  *
  * Params  : 1. The segment.
@@ -359,6 +381,21 @@ extern bool nr_segment_init(nr_segment_t* segment,
                             nrtxn_t* txn,
                             nr_segment_t* parent,
                             const char* async_context);
+/*
+ * Purpose : Initialize a segment, for a caller that has the pooled
+ *           string index of the async context. See nr_segment_init().
+ *
+ * Params  : 1. The segment.
+ *           2. The transaction.
+ *           3. The parent of the segment, or NULL.
+ *           4. The index of the async context in txn->trace_strings, or 0.
+ *
+ * Returns : false if a NULL segment was supplied, true otherwise.
+ */
+extern bool nr_segment_init_with_idx(nr_segment_t* segment,
+                                     nrtxn_t* txn,
+                                     nr_segment_t* parent,
+                                     int async_context_idx);
 /*
  * Purpose : Destroy the fields within the given segment, without freeing the
  *           segment itself.
