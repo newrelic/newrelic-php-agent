@@ -39,13 +39,14 @@ NR_PHP_WRAPPER(nr_yii3_router_get_route) {
 
   route_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS TSRMLS_CC);
   if (nr_php_is_zval_valid_object(route_zval)) {
+    
     route_data_arg = nr_php_zval_alloc();
     nr_php_zval_str(route_data_arg, "name");
     route_name = nr_php_call(route_zval, "getData", route_data_arg);
 
     if (nr_php_is_zval_non_empty_string(route_name)) {
-      name_len = Z_STRLEN_P(route_zval);
-      transaction_name = nr_strndup(Z_STRVAL_P(route_zval), name_len);
+      name_len = Z_STRLEN_P(route_name);
+      transaction_name = nr_strndup(Z_STRVAL_P(route_name), name_len);
       nr_txn_set_path("Yii3", NRPRG(txn), transaction_name, NR_PATH_TYPE_ACTION,
                       NR_NOT_OK_TO_OVERWRITE);
     }
@@ -94,7 +95,7 @@ void nr_yii3_enable(TSRMLS_D) {
     && !defined OVERWRITE_ZEND_EXECUTE_DATA
   nr_php_wrap_user_function_before_after_clean(
       NR_PSTR("Yiisoft\\Router\\CurrentRoute::setRouteWithArguments"),
-      nr_yii3_router_get_route, NULL, NULL);
+      NULL, nr_yii3_router_get_route, NULL);
 
   if (!NRINI(ignore_framework_error_exception_handler)) {
     nr_php_wrap_user_function(
