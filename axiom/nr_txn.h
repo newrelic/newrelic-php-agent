@@ -277,8 +277,9 @@ typedef struct _nrtxn_t {
    * The stack of the async context used last, so the per-function lookups
    * in parent_stacks (a hash of the key and a compare) are only done when the
    * context changes. Stacks are added and replaced only by
-   * nr_txn_set_context_stack(), which keeps the cache in step, and none is
-   * removed before the transaction is destroyed, so the pointer stays valid.
+   * nr_txn_set_context_stack(), and removed only by
+   * nr_txn_remove_context_stack(); both keep the cache in step, so the pointer
+   * never refers to a stack that was freed.
    * The index is 0 and the pointer NULL until a stack has been looked up.
    */
   int cached_stack_idx;
@@ -1135,10 +1136,10 @@ extern nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
  *           found is cached in the transaction.
  *
  * Note    : Every lookup of txn->parent_stacks goes through this function,
- *           and every addition or replacement through
- *           nr_txn_set_context_stack(), which keeps the cache in step. The
- *           function is inline because it is called for every function a fiber
- *           runs.
+ *           every addition or replacement through nr_txn_set_context_stack()
+ *           and every removal through nr_txn_remove_context_stack(), which
+ *           keep the cache in step. The function is inline because it is
+ *           called for every function a fiber runs.
  */
 static inline nr_stack_t* nr_txn_get_context_stack(nrtxn_t* txn, int idx) {
   nr_stack_t* stack;
@@ -1175,6 +1176,24 @@ static inline nr_stack_t* nr_txn_get_context_stack(nrtxn_t* txn, int idx) {
 extern nr_status_t nr_txn_set_context_stack(nrtxn_t* txn,
                                             int idx,
                                             nr_stack_t* stack);
+
+/*
+ * Purpose : Remove the stack of segments of an async context and free it.
+ *
+ * Params  : 1. The transaction.
+ *           2. The index of the async context in txn->trace_strings, not 0.
+ *
+ * Returns : NR_SUCCESS if the context had a stack, NR_FAILURE if a parameter
+ *           is invalid or the context has no stack.
+ *
+ * Note    : The cache of nr_txn_get_context_stack() is cleared first, so it
+ *           never holds the stack that is freed. Any code that removes a stack
+ *           must use this function and not delete from txn->parent_stacks
+ *           directly. The stack must not be in use: segments that still refer
+ *           to the context keep their index, and a later lookup of the index
+ *           finds no stack.
+ */
+extern nr_status_t nr_txn_remove_context_stack(nrtxn_t* txn, int idx);
 
 /*
  * Purpose : Get a pointer to the currently-executing segment for a given

@@ -3238,6 +3238,20 @@ nr_status_t nr_txn_set_context_stack(nrtxn_t* txn, int idx, nr_stack_t* stack) {
   return NR_SUCCESS;
 }
 
+nr_status_t nr_txn_remove_context_stack(nrtxn_t* txn, int idx) {
+  if (nrunlikely(NULL == txn || NULL == txn->parent_stacks || 0 == idx)) {
+    return NR_FAILURE;
+  }
+
+  /*
+   * Deleting from the hashmap frees the stack, so the cache is cleared first.
+   */
+  txn->cached_stack_idx = 0;
+  txn->cached_stack = NULL;
+
+  return nr_hashmap_index_delete(txn->parent_stacks, (uint64_t)idx);
+}
+
 /*
  * Purpose : Get the segment executing in an async context given as its pooled
  *           string index. See nr_txn_get_current_segment_with_idx() in

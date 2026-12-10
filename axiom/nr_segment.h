@@ -303,7 +303,7 @@ typedef nr_segment_iter_return_t (*nr_segment_iter_t)(nr_segment_t* segment,
  * the parent and the segment will become the current segment on the async
  * context.
  *
- * Returns : A segment.
+ * Returns : A segment, or NULL if the transaction is NULL or not recording.
  */
 extern nr_segment_t* nr_segment_start(nrtxn_t* txn,
                                       nr_segment_t* parent,
@@ -329,7 +329,7 @@ extern nr_segment_t* nr_segment_start(nrtxn_t* txn,
  *           a string, any non-NULL string is one, an empty string included;
  *           with an index, only a non-zero index is.
  *
- * Returns : A segment.
+ * Returns : A segment, or NULL if the transaction is NULL or not recording.
  */
 extern nr_segment_t* nr_segment_start_with_idx(nrtxn_t* txn,
                                                nr_segment_t* parent,

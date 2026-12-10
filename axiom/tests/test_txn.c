@@ -7869,6 +7869,35 @@ static void test_context_stack_cache(void) {
   tlib_pass_if_ptr_equal("The stack that was not replaced is unchanged",
                          stack_a, nr_txn_get_context_stack(txn, 1));
 
+  /*
+   * Test : A stack that is removed is never returned from the cache. The
+   *        hashmap frees the removed stack.
+   */
+  tlib_pass_if_status_failure("A NULL txn has no stack to remove",
+                              nr_txn_remove_context_stack(NULL, 1));
+  tlib_pass_if_status_failure("The main context has no stack to remove",
+                              nr_txn_remove_context_stack(txn, 0));
+  tlib_pass_if_status_failure("A context without a stack cannot be removed",
+                              nr_txn_remove_context_stack(txn, 7));
+  tlib_pass_if_ptr_equal("A refused removal keeps the cache", stack_a,
+                         nr_txn_get_context_stack(txn, 1));
+
+  tlib_pass_if_status_success("The cached stack is removed",
+                              nr_txn_remove_context_stack(txn, 1));
+  tlib_pass_if_null("The cache does not hold the removed stack",
+                    txn->cached_stack);
+  tlib_pass_if_int_equal("The cached index is cleared", 0,
+                         txn->cached_stack_idx);
+  tlib_pass_if_null("The removed stack is not found",
+                    nr_txn_get_context_stack(txn, 1));
+  tlib_pass_if_ptr_equal("The other stack is still found", stack_d,
+                         nr_txn_get_context_stack(txn, 2));
+
+  tlib_pass_if_status_success("A stack that is not cached is removed",
+                              nr_txn_remove_context_stack(txn, 2));
+  tlib_pass_if_null("The stack removed last is not found",
+                    nr_txn_get_context_stack(txn, 2));
+
   nr_txn_destroy(&txn);
 }
 
