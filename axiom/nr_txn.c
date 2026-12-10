@@ -3244,10 +3244,14 @@ nr_status_t nr_txn_remove_context_stack(nrtxn_t* txn, int idx) {
   }
 
   /*
-   * Deleting from the hashmap frees the stack, so the cache is cleared first.
+   * Deleting from the hashmap frees the stack, so the cache is cleared first
+   * when it holds that stack. Each stack is its own allocation, so removing
+   * the stack of another context leaves the cached one valid.
    */
-  txn->cached_stack_idx = 0;
-  txn->cached_stack = NULL;
+  if (idx == txn->cached_stack_idx) {
+    txn->cached_stack_idx = 0;
+    txn->cached_stack = NULL;
+  }
 
   return nr_hashmap_index_delete(txn->parent_stacks, (uint64_t)idx);
 }

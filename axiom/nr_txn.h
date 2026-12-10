@@ -1186,12 +1186,13 @@ extern nr_status_t nr_txn_set_context_stack(nrtxn_t* txn,
  * Returns : NR_SUCCESS if the context had a stack, NR_FAILURE if a parameter
  *           is invalid or the context has no stack.
  *
- * Note    : The cache of nr_txn_get_context_stack() is cleared first, so it
- *           never holds the stack that is freed. Any code that removes a stack
- *           must use this function and not delete from txn->parent_stacks
- *           directly. The stack must not be in use: segments that still refer
- *           to the context keep their index, and a later lookup of the index
- *           finds no stack.
+ * Note    : The cache of nr_txn_get_context_stack() is cleared first if it
+ *           holds the stack that is freed, and is left as it is otherwise,
+ *           including when the removal is refused. Any code that removes a
+ *           stack must use this function and not delete from
+ *           txn->parent_stacks directly. The stack must not be in use:
+ *           segments that still refer to the context keep their index, and a
+ *           later lookup of the index finds no stack.
  */
 extern nr_status_t nr_txn_remove_context_stack(nrtxn_t* txn, int idx);
 

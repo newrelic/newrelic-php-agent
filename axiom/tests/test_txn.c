@@ -7877,10 +7877,27 @@ static void test_context_stack_cache(void) {
                               nr_txn_remove_context_stack(NULL, 1));
   tlib_pass_if_status_failure("The main context has no stack to remove",
                               nr_txn_remove_context_stack(txn, 0));
+  /*
+   * The checks below read txn->cached_stack, since a lookup would fill the
+   * cache again.
+   */
+  tlib_pass_if_ptr_equal("The cache is on the stack of context 1", stack_a,
+                         nr_txn_get_context_stack(txn, 1));
   tlib_pass_if_status_failure("A context without a stack cannot be removed",
                               nr_txn_remove_context_stack(txn, 7));
   tlib_pass_if_ptr_equal("A refused removal keeps the cache", stack_a,
-                         nr_txn_get_context_stack(txn, 1));
+                         txn->cached_stack);
+  tlib_pass_if_int_equal("A refused removal keeps the cached index", 1,
+                         txn->cached_stack_idx);
+
+  tlib_pass_if_status_success("A stack that is not cached is removed",
+                              nr_txn_remove_context_stack(txn, 2));
+  tlib_pass_if_ptr_equal("Removing another stack keeps the cache", stack_a,
+                         txn->cached_stack);
+  tlib_pass_if_int_equal("Removing another stack keeps the cached index", 1,
+                         txn->cached_stack_idx);
+  tlib_pass_if_null("The removed stack is not found",
+                    nr_hashmap_index_get(txn->parent_stacks, 2));
 
   tlib_pass_if_status_success("The cached stack is removed",
                               nr_txn_remove_context_stack(txn, 1));
@@ -7890,13 +7907,6 @@ static void test_context_stack_cache(void) {
                          txn->cached_stack_idx);
   tlib_pass_if_null("The removed stack is not found",
                     nr_txn_get_context_stack(txn, 1));
-  tlib_pass_if_ptr_equal("The other stack is still found", stack_d,
-                         nr_txn_get_context_stack(txn, 2));
-
-  tlib_pass_if_status_success("A stack that is not cached is removed",
-                              nr_txn_remove_context_stack(txn, 2));
-  tlib_pass_if_null("The stack removed last is not found",
-                    nr_txn_get_context_stack(txn, 2));
 
   nr_txn_destroy(&txn);
 }
