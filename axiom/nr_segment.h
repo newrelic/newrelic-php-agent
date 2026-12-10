@@ -323,7 +323,11 @@ extern nr_segment_t* nr_segment_start(nrtxn_t* txn,
  *
  * Note    : The parenting and the current segment of the contexts follow
  *           nr_segment_start() with the string of the index. The index belongs
- *           to the string pool of the given transaction.
+ *           to the string pool of the given transaction; it is not checked
+ *           against the pool, so an index of another transaction is not
+ *           caught. The two functions also differ in what a context is: with
+ *           a string, any non-NULL string is one, an empty string included;
+ *           with an index, only a non-zero index is.
  *
  * Returns : A segment.
  */

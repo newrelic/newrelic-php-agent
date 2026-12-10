@@ -322,9 +322,7 @@ static bool nr_segment_init_impl(nr_segment_t* segment,
      * have their new context be parented to current on main should not provide
      * a parent which handles that case.) */
     if (has_context
-        && NULL
-               == (nr_stack_t*)nr_hashmap_index_get(txn->parent_stacks,
-                                                    segment->async_context)) {
+        && NULL == nr_txn_get_context_stack(txn, segment->async_context)) {
       /*
        * This means this IS the first segment in the async context that is the
        * child of a parent of another async context and so it will need to be

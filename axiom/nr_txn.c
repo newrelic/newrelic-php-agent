@@ -3218,31 +3218,24 @@ const char* nr_txn_get_current_context(nrtxn_t* txn) {
   return nr_string_get(txn->trace_strings, txn->current_async_context);
 }
 
-/*
- * Purpose : Get the stack of segments of an async context.
- *
- * Params  : 1. The transaction, not NULL.
- *           2. The index of the async context in txn->trace_strings, not 0.
- *
- * Returns : The stack, or NULL if the context has none. The last stack
- *           found is cached in the transaction.
- *
- * Note    : The cache keeps the pointer of a stack, so a stack must not be
- *           removed from parent_stacks while the transaction is live.
- */
-static inline nr_stack_t* nr_txn_get_context_stack(nrtxn_t* txn, int idx) {
-  nr_stack_t* stack;
-
-  if (idx == txn->cached_stack_idx && NULL != txn->cached_stack) {
-    return txn->cached_stack;
+nr_status_t nr_txn_set_context_stack(nrtxn_t* txn, int idx, nr_stack_t* stack) {
+  if (nrunlikely(NULL == txn || NULL == txn->parent_stacks || 0 == idx
+                 || NULL == stack)) {
+    return NR_FAILURE;
   }
 
-  stack = (nr_stack_t*)nr_hashmap_index_get(txn->parent_stacks, (uint64_t)idx);
-  if (NULL != stack) {
-    txn->cached_stack_idx = idx;
-    txn->cached_stack = stack;
-  }
-  return stack;
+  /*
+   * nr_hashmap_update() frees the stack it replaces, so the cache is cleared
+   * before the change and only set once the hashmap has the new stack.
+   */
+  txn->cached_stack_idx = 0;
+  txn->cached_stack = NULL;
+
+  nr_hashmap_index_update(txn->parent_stacks, (uint64_t)idx, (void*)stack);
+
+  txn->cached_stack_idx = idx;
+  txn->cached_stack = stack;
+  return NR_SUCCESS;
 }
 
 /*
@@ -3311,7 +3304,6 @@ nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
  *           2. The segment, which is pushed on the stack of its context.
  */
 void nr_txn_set_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
-  uint64_t key;
   nr_stack_t* stack;
 
   if (nrunlikely(NULL == txn || NULL == segment)) {
@@ -3319,7 +3311,6 @@ void nr_txn_set_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
   }
 
   if (segment->async_context) {
-    key = (uint64_t)segment->async_context;
     stack = nr_txn_get_context_stack(txn, segment->async_context);
 
     if (NULL == stack) {
@@ -3327,7 +3318,7 @@ void nr_txn_set_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
       nr_stack_init(stack, NR_STACK_DEFAULT_CAPACITY);
 
       if (NR_SUCCESS
-          != nr_hashmap_index_set(txn->parent_stacks, key, (void*)stack)) {
+          != nr_txn_set_context_stack(txn, segment->async_context, stack)) {
         /*
          * If we can't add the stack to the hashmap, then we should free it to
          * avoid a memory leak.
@@ -3336,8 +3327,6 @@ void nr_txn_set_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
         nr_free(stack);
         return;
       }
-      txn->cached_stack_idx = segment->async_context;
-      txn->cached_stack = stack;
     }
     txn->current_async_context = segment->async_context;
   } else {

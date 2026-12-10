@@ -276,9 +276,10 @@ typedef struct _nrtxn_t {
   /*
    * The stack of the async context used last, so the per-function lookups
    * in parent_stacks (a hash of the key and a compare) are only done when the
-   * context changes. A stack is never removed from parent_stacks before the
-   * transaction is destroyed, so the pointer stays valid. The index is 0 and
-   * the pointer NULL until a stack has been looked up.
+   * context changes. Stacks are added and replaced only by
+   * nr_txn_set_context_stack(), which keeps the cache in step, and none is
+   * removed before the transaction is destroyed, so the pointer stays valid.
+   * The index is 0 and the pointer NULL until a stack has been looked up.
    */
   int cached_stack_idx;
   nr_stack_t* cached_stack;
@@ -1123,6 +1124,57 @@ extern nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
  */
 extern nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
                                                          int async_context_idx);
+
+/*
+ * Purpose : Get the stack of segments of an async context.
+ *
+ * Params  : 1. The transaction, not NULL.
+ *           2. The index of the async context in txn->trace_strings, not 0.
+ *
+ * Returns : The stack, or NULL if the context has none. The last stack
+ *           found is cached in the transaction.
+ *
+ * Note    : Every lookup of txn->parent_stacks goes through this function,
+ *           and every addition or replacement through
+ *           nr_txn_set_context_stack(), which keeps the cache in step. The
+ *           function is inline because it is called for every function a fiber
+ *           runs.
+ */
+static inline nr_stack_t* nr_txn_get_context_stack(nrtxn_t* txn, int idx) {
+  nr_stack_t* stack;
+
+  if (idx == txn->cached_stack_idx && NULL != txn->cached_stack) {
+    return txn->cached_stack;
+  }
+
+  stack = (nr_stack_t*)nr_hashmap_index_get(txn->parent_stacks, (uint64_t)idx);
+  if (NULL != stack) {
+    txn->cached_stack_idx = idx;
+    txn->cached_stack = stack;
+  }
+  return stack;
+}
+
+/*
+ * Purpose : Add the stack of segments of an async context, or replace it.
+ *
+ * Params  : 1. The transaction.
+ *           2. The index of the async context in txn->trace_strings, not 0.
+ *           3. The stack, which the transaction owns from here on and frees
+ *              when the transaction is destroyed or the stack is replaced.
+ *
+ * Returns : NR_SUCCESS, or NR_FAILURE if a parameter is invalid or the
+ *           transaction has no hashmap of stacks. The stack is then still the
+ *           caller's.
+ *
+ * Note    : The cache of nr_txn_get_context_stack() is cleared before the
+ *           hashmap changes, so it never holds a stack that was freed, and set
+ *           to the new stack when the hashmap has it. Nothing replaces a stack
+ *           today; this keeps the cache valid if something does.
+ */
+extern nr_status_t nr_txn_set_context_stack(nrtxn_t* txn,
+                                            int idx,
+                                            nr_stack_t* stack);
 
 /*
  * Purpose : Get a pointer to the currently-executing segment for a given

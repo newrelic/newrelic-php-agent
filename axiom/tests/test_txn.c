@@ -7768,6 +7768,110 @@ static void test_get_current_segment_with_idx(void) {
   nr_txn_destroy(&txn);
 }
 
+static nr_stack_t* new_context_stack(void) {
+  nr_stack_t* stack = nr_malloc(sizeof(nr_stack_t));
+
+  nr_stack_init(stack, NR_STACK_DEFAULT_CAPACITY);
+  return stack;
+}
+
+static void test_context_stack_cache(void) {
+  nrapp_t app = {.state = NR_APP_OK};
+  nrtxnopt_t opts = {0};
+  nrtxn_t* txn;
+  nr_stack_t* stack_a;
+  nr_stack_t* stack_b;
+  nr_stack_t* stack_c;
+  nr_stack_t* stack_d;
+  nr_stack_t* unused;
+  nr_hashmap_t* saved_stacks;
+
+  txn = nr_txn_begin(&app, &opts, NULL, NULL);
+
+  /*
+   * Test : Bad parameters. The stack stays with the caller.
+   */
+  unused = new_context_stack();
+  tlib_pass_if_status_failure("A NULL txn cannot take a stack",
+                              nr_txn_set_context_stack(NULL, 1, unused));
+  tlib_pass_if_status_failure("The main context has no stack in the hashmap",
+                              nr_txn_set_context_stack(txn, 0, unused));
+  tlib_pass_if_status_failure("A NULL stack is refused",
+                              nr_txn_set_context_stack(txn, 1, NULL));
+  tlib_pass_if_null("Nothing was cached by a refused stack", txn->cached_stack);
+  saved_stacks = txn->parent_stacks;
+  txn->parent_stacks = NULL;
+  tlib_pass_if_status_failure("A transaction without a hashmap of stacks",
+                              nr_txn_set_context_stack(txn, 1, unused));
+  tlib_pass_if_null("Nothing was cached without a hashmap", txn->cached_stack);
+  txn->parent_stacks = saved_stacks;
+  nr_stack_destroy_fields(unused);
+  nr_free(unused);
+
+  /*
+   * Test : A context without a stack is not cached.
+   */
+  tlib_pass_if_int_equal("A new transaction has no cached index", 0,
+                         txn->cached_stack_idx);
+  tlib_pass_if_null("A new transaction has no cached stack", txn->cached_stack);
+  tlib_pass_if_null("A context without a stack has none",
+                    nr_txn_get_context_stack(txn, 5));
+  tlib_pass_if_null("A lookup that finds nothing caches nothing",
+                    txn->cached_stack);
+
+  /*
+   * Test : A stack that is added is the one that is cached and found.
+   */
+  stack_a = new_context_stack();
+  stack_b = new_context_stack();
+  tlib_pass_if_status_success("A stack is added",
+                              nr_txn_set_context_stack(txn, 1, stack_a));
+  tlib_pass_if_ptr_equal("The added stack is cached", stack_a,
+                         txn->cached_stack);
+  tlib_pass_if_ptr_equal("The cached stack is found", stack_a,
+                         nr_txn_get_context_stack(txn, 1));
+
+  tlib_pass_if_status_success("A stack for another context is added",
+                              nr_txn_set_context_stack(txn, 2, stack_b));
+  tlib_pass_if_int_equal("The cache follows the stack added last", 2,
+                         txn->cached_stack_idx);
+  tlib_pass_if_ptr_equal("The stack of the first context is still found",
+                         stack_a, nr_txn_get_context_stack(txn, 1));
+  tlib_pass_if_int_equal("The cache follows the context looked up last", 1,
+                         txn->cached_stack_idx);
+  tlib_pass_if_ptr_equal("The stack of the other context is found as well",
+                         stack_b, nr_txn_get_context_stack(txn, 2));
+
+  /*
+   * Test : A stack that is replaced is never returned from the cache. The
+   *        hashmap frees the replaced stack, so a cache that still held it
+   *        would hand out a freed pointer.
+   */
+  tlib_pass_if_ptr_equal("The cache holds the stack that is replaced next",
+                         stack_b, txn->cached_stack);
+  stack_c = new_context_stack();
+  tlib_pass_if_status_success("The stack of the cached context is replaced",
+                              nr_txn_set_context_stack(txn, 2, stack_c));
+  tlib_pass_if_ptr_equal("The cache holds the new stack", stack_c,
+                         txn->cached_stack);
+  tlib_pass_if_ptr_equal("The new stack is found", stack_c,
+                         nr_txn_get_context_stack(txn, 2));
+
+  tlib_pass_if_ptr_equal("The cache is on context 1 again", stack_a,
+                         nr_txn_get_context_stack(txn, 1));
+  stack_d = new_context_stack();
+  tlib_pass_if_status_success("The stack of another context is replaced",
+                              nr_txn_set_context_stack(txn, 2, stack_d));
+  tlib_pass_if_ptr_equal("The cache does not keep the stack of context 1",
+                         stack_d, txn->cached_stack);
+  tlib_pass_if_ptr_equal("The replaced stack is found", stack_d,
+                         nr_txn_get_context_stack(txn, 2));
+  tlib_pass_if_ptr_equal("The stack that was not replaced is unchanged",
+                         stack_a, nr_txn_get_context_stack(txn, 1));
+
+  nr_txn_destroy(&txn);
+}
+
 static void test_current_async_context_tracking(void) {
   nrapp_t app = {.state = NR_APP_OK};
   nrtxnopt_t opts = {0};
@@ -9481,6 +9585,7 @@ void test_main(void* p NRUNUSED) {
   test_parent_stacks();
   test_get_current_context();
   test_get_current_segment_with_idx();
+  test_context_stack_cache();
   test_current_async_context_tracking();
   test_force_current_segment();
   test_txn_is_sampled();
