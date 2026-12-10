@@ -661,6 +661,53 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;
 ;newrelic.framework = ""
 
+; Setting: newrelic.frankenphp.worker_mode
+; Type   : "auto", "force" or "off"
+; Scope  : system
+; Default: "auto"
+; Info   : Sets whether the agent instruments FrankenPHP worker mode. It has
+;          an effect only when PHP runs under FrankenPHP in worker mode. The
+;          agent supports FrankenPHP only on ZTS builds of PHP 8.3 or later.
+;          The value is case-insensitive.
+;
+;          "auto" instruments worker mode from FrankenPHP v1.11.2. On an
+;          earlier version, or on one the agent can't read, it doesn't.
+;
+;          "force" also instruments worker mode from FrankenPHP v1.2.4, and on
+;          a version the agent can't read, such as a custom build. This is at
+;          your own risk and unsupported. Before v1.11.2, FrankenPHP doesn't
+;          rebuild $_REQUEST for each worker request
+;          (https://github.com/php/frankenphp/blob/v1.11.2/frankenphp.c#L177-L187),
+;          which is where the agent reads request parameters, so worker
+;          request transactions can't be relied on to carry them. Versions
+;          before v1.2.4 are never instrumented.
+;
+;          On a version that isn't instrumented, the agent still records the
+;          worker script's bootstrap transaction, and any transaction the
+;          script begins outside a worker request, and logs a warning, but
+;          records no worker request transactions.
+;
+;          "off" records nothing on worker threads and leaves classic mode
+;          alone. With "off", newrelic_set_appname() and
+;          newrelic_start_transaction() return false on worker threads.
+;
+;          "on", 1, "yes" and "true" mean "auto". The agent logs a warning
+;          once each time PHP starts, including after a configuration reload
+;          and, from FrankenPHP v1.12.5, after opcache_reset() or a worker
+;          restart, when the first worker thread decides its mode, so a
+;          server that runs only classic mode never logs it. They don't
+;          mean "force", so that a configuration can't opt into versions the
+;          agent doesn't support by accident. "off", 0, "false", "no", "none",
+;          "null" and an empty value mean "off", with or without quotes.
+;
+;          PHP reads an unquoted on, yes or true as 1, and an unquoted off,
+;          no, false, none or null as an empty value, and the agent accepts
+;          both forms. A value the agent doesn't recognise is refused with a
+;          warning in the agent log, and the setting stays at its default,
+;          "auto", so worker mode is still recorded.
+;
+;newrelic.frankenphp.worker_mode = "auto"
+
 ; Setting: newrelic.webtransaction.name.remove_trailing_path
 ; Type   : boolean
 ; Scope  : per-directory
