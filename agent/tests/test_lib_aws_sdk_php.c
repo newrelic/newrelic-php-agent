@@ -1481,6 +1481,8 @@ static void test_nr_lib_aws_sdk_php_lambda_invoke() {
 /*
  * Requests must not compile the regex themselves: under ZTS that would race
  * other threads. Without the regex from nr_aws_sdk_minit, no ARN is built.
+ * nr_aws_sdk_minit must also not leak a regex that is already compiled; under
+ * valgrind, the second call below shows a leak if it does.
  */
 static void test_nr_lib_aws_sdk_php_lambda_invoke_regex_lifecycle() {
   const char* args
@@ -1509,6 +1511,7 @@ static void test_nr_lib_aws_sdk_php_lambda_invoke_regex_lifecycle() {
   nr_php_zval_free(&expr);
   nr_php_zval_free(&expect_arg);
 
+  nr_aws_sdk_minit();
   nr_aws_sdk_minit();
   expect_arg = tlib_php_request_eval_expr(
       "'arn:aws:lambda:us-east-2:012345678901:function:my-function'");

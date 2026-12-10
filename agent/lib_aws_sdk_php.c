@@ -647,6 +647,8 @@ void nr_lib_aws_sdk_php_lambda_handle(nr_segment_t* auto_segment,
 static nr_regex_t* aws_arn_regex;
 
 void nr_aws_sdk_minit(void) {
+  /* Normally NULL here: MSHUTDOWN destroys it before MINIT runs again. */
+  nr_regex_destroy(&aws_arn_regex);
   aws_arn_regex = nr_regex_create(AWS_LAMBDA_ARN_REGEX, 0, 0);
 }
 
