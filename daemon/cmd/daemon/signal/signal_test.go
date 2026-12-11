@@ -32,3 +32,26 @@ func TestListenForWorkerTimeout(t *testing.T) {
 		t.Error(state)
 	}
 }
+
+// A ready signal that arrives after the timeout must not crash the
+// progenitor, which is still running while it logs the timeout.
+func TestListenForWorkerSignalAfterTimeout(t *testing.T) {
+	if err := IsolateProcessGroup(); err != nil {
+		t.Fatal(err)
+	}
+
+	c := ListenForWorker(1 * time.Nanosecond)
+	if state := <-c; state != WorkerTimeout {
+		t.Fatal(state)
+	}
+	if _, ok := <-c; ok {
+		t.Fatal("state channel not closed after the timeout")
+	}
+
+	if err := SendReady(); err != nil {
+		t.Fatal(err)
+	}
+	// Give os/signal time to relay the signal. Before the fix, it sent on
+	// the closed signal channel here and panicked.
+	time.Sleep(100 * time.Millisecond)
+}
