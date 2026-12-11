@@ -999,8 +999,15 @@ func (p *Processor) Run() error {
 	}()
 
 	for {
-		// Nested select to give priority to appInfoChannel.
+		// Nested select to give priority to utilChan and appInfoChannel.
+		// A daemon started by the agent reports ready only once the
+		// utilization data is processed (see UtilizationReady), so a steady
+		// stream of appinfo queries mustn't hold it back. utilChan is ready
+		// once, then nil.
 		select {
+		case d := <-utilChan:
+			utilChan = nil // We'll never check again.
+			p.processUtilization(d)
 		case d := <-p.appInfoChannel:
 			p.processAppInfo(d)
 		case <-p.quitChan:
@@ -1008,6 +1015,8 @@ func (p *Processor) Run() error {
 		default:
 			select {
 			case d := <-utilChan:
+				// Also needed here: the loop blocks in this select,
+				// and must wake when the data arrives.
 				utilChan = nil // We'll never check again.
 				p.processUtilization(d)
 			case <-p.quitChan:
