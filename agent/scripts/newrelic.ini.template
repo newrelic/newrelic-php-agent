@@ -404,7 +404,8 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;          If setting a timeout, the recommended value is 2s to 5s.  It is
 ;          recommended to only set this timeout when instrumenting long-lived
 ;          background tasks, as in case of daemon start problems the agent will
-;          block for the given timeout at every transaction start.
+;          block for the given timeout each time it starts the daemon, which it
+;          does at PHP startup whenever it can't connect to one.
 ;
 ;newrelic.daemon.start_timeout = 0
 
