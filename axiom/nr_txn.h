@@ -273,6 +273,17 @@ typedef struct _nrtxn_t {
   nr_hashmap_t* parent_stacks;     /* A hashmap of stacks to track the current
                                       parent in a tree of segments, keyed by async
                                       context */
+  /*
+   * The stack of the async context used last, so the per-function lookups
+   * in parent_stacks (a hash of the key and a compare) are only done when the
+   * context changes. Stacks are added and replaced only by
+   * nr_txn_set_context_stack(), and removed only by
+   * nr_txn_remove_context_stack(); both keep the cache in step, so the pointer
+   * never refers to a stack that was freed.
+   * The index is 0 and the pointer NULL until a stack has been looked up.
+   */
+  int cached_stack_idx;
+  nr_stack_t* cached_stack;
   nr_segment_t* force_current_segment; /* Enforce a current segment for the
                                           default context, overriding the
                                           default parent stack. Only used with
@@ -290,6 +301,16 @@ typedef struct _nrtxn_t {
                             * this field */
 
   int current_async_context; /* Execution context (pooled string index) */
+
+  /*
+   * Pooled string index (in trace_strings) of the PHP context (main or a fiber)
+   * the agent is executing in, or 0 for the main context. It follows the PHP
+   * context, not the segment stacks like current_async_context does. It is
+   * kept per transaction because the string pool is: a transaction that is
+   * ended and started again, in a fiber or not, gets a new pool, and the index
+   * is set again for the new one.
+   */
+  int current_php_context_idx;
 
   nr_error_t* error;            /* Captured error */
   nr_slowsqls_t* slowsqls;      /* Slow SQL statements */
@@ -1091,6 +1112,91 @@ extern nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
                                                 const char* async_context);
 
 /*
+ * Purpose : Get a pointer to the segment executing in a given async context,
+ *           for a caller that has the pooled string index of the context, so
+ *           no string has to be hashed or searched.
+ *
+ * Params  : 1. The transaction.
+ *           2. The index of the async context in txn->trace_strings, or 0 for
+ *              the main context.
+ *
+ * Returns : The current segment of the context, or NULL if the transaction is
+ *           NULL or the context has no segment.
+ */
+extern nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
+                                                         int async_context_idx);
+
+/*
+ * Purpose : Get the stack of segments of an async context.
+ *
+ * Params  : 1. The transaction, not NULL.
+ *           2. The index of the async context in txn->trace_strings, not 0.
+ *
+ * Returns : The stack, or NULL if the context has none. The last stack
+ *           found is cached in the transaction.
+ *
+ * Note    : Every lookup of txn->parent_stacks goes through this function,
+ *           every addition or replacement through nr_txn_set_context_stack()
+ *           and every removal through nr_txn_remove_context_stack(), which
+ *           keep the cache in step. The function is inline because it is
+ *           called for every function a fiber runs.
+ */
+static inline nr_stack_t* nr_txn_get_context_stack(nrtxn_t* txn, int idx) {
+  nr_stack_t* stack;
+
+  if (idx == txn->cached_stack_idx && NULL != txn->cached_stack) {
+    return txn->cached_stack;
+  }
+
+  stack = (nr_stack_t*)nr_hashmap_index_get(txn->parent_stacks, (uint64_t)idx);
+  if (NULL != stack) {
+    txn->cached_stack_idx = idx;
+    txn->cached_stack = stack;
+  }
+  return stack;
+}
+
+/*
+ * Purpose : Add the stack of segments of an async context, or replace it.
+ *
+ * Params  : 1. The transaction.
+ *           2. The index of the async context in txn->trace_strings, not 0.
+ *           3. The stack, which the transaction owns from here on and frees
+ *              when the transaction is destroyed or the stack is replaced.
+ *
+ * Returns : NR_SUCCESS, or NR_FAILURE if a parameter is invalid or the
+ *           transaction has no hashmap of stacks. The stack is then still the
+ *           caller's.
+ *
+ * Note    : The cache of nr_txn_get_context_stack() is cleared before the
+ *           hashmap changes, so it never holds a stack that was freed, and set
+ *           to the new stack when the hashmap has it. Nothing replaces a stack
+ *           today; this keeps the cache valid if something does.
+ */
+extern nr_status_t nr_txn_set_context_stack(nrtxn_t* txn,
+                                            int idx,
+                                            nr_stack_t* stack);
+
+/*
+ * Purpose : Remove the stack of segments of an async context and free it.
+ *
+ * Params  : 1. The transaction.
+ *           2. The index of the async context in txn->trace_strings, not 0.
+ *
+ * Returns : NR_SUCCESS if the context had a stack, NR_FAILURE if a parameter
+ *           is invalid or the context has no stack.
+ *
+ * Note    : The cache of nr_txn_get_context_stack() is cleared first if it
+ *           holds the stack that is freed, and is left as it is otherwise,
+ *           including when the removal is refused. Any code that removes a
+ *           stack must use this function and not delete from
+ *           txn->parent_stacks directly. The stack must not be in use:
+ *           segments that still refer to the context keep their index, and a
+ *           later lookup of the index finds no stack.
+ */
+extern nr_status_t nr_txn_remove_context_stack(nrtxn_t* txn, int idx);
+
+/*
  * Purpose : Get a pointer to the currently-executing segment for a given
  *           async context.
  *
@@ -1103,7 +1209,8 @@ extern nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
  */
 static inline nr_segment_t* nr_txn_get_current_segment_txn_context(
     nrtxn_t* txn) {
-  return nr_txn_get_current_segment(txn, nr_txn_get_current_context(txn));
+  return nr_txn_get_current_segment_with_idx(
+      txn, (NULL != txn) ? txn->current_async_context : 0);
 }
 
 /*

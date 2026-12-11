@@ -111,6 +111,12 @@ nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn NRUNUSED,
   return NULL;
 }
 
+nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn NRUNUSED,
+                                                  int async_context_idx
+                                                      NRUNUSED) {
+  return NULL;
+}
+
 void nr_txn_set_current_segment(nrtxn_t* txn NRUNUSED,
                                 nr_segment_t* segment NRUNUSED) {}
 
