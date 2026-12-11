@@ -1654,6 +1654,8 @@ func heldGather(t *testing.T) (gather func(utilization.Config) *utilization.Data
 
 // An appinfo query that arrives before the utilization data starts no
 // connect. The connect starts when the data arrives, without another query.
+// An app that first asks after the data arrived connects through its query.
+// Each app gets exactly one connect.
 func TestUtilizationStartsWaitingConnect(t *testing.T) {
 	commands := make(chan string, 10)
 	client := collector.ClientFn(func(cmd *collector.RpmCmd, cs collector.RpmControls) collector.RPMResponse {
@@ -1699,6 +1701,31 @@ func TestUtilizationStartsWaitingConnect(t *testing.T) {
 	}
 	if reply.State != AppStateConnected {
 		t.Errorf("state after connect = %d, want connected", reply.State)
+	}
+
+	later := sampleAppInfo
+	later.Appname = "Later Application"
+	if reply := p.IncomingAppInfo(nil, &later); reply.State != AppStateUnknown {
+		t.Fatalf("state of the later app = %d, want unknown", reply.State)
+	}
+	for _, want := range []string{collector.CommandPreconnect, collector.CommandConnect} {
+		select {
+		case cmd := <-commands:
+			if cmd != want {
+				t.Fatalf("later app: command = %s, want %s", cmd, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("later app: no %s", want)
+		}
+	}
+
+	// Both apps keep asking; neither gets a second connect.
+	p.IncomingAppInfo(nil, &sampleAppInfo)
+	p.IncomingAppInfo(nil, &later)
+	select {
+	case cmd := <-commands:
+		t.Errorf("extra %s", cmd)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
 

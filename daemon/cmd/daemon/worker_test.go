@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -105,23 +106,48 @@ func TestSignalReadyCancelledNeverSends(t *testing.T) {
 	}
 }
 
-// While the worker waits to report ready, it already serves agents: an
-// appinfo query gets its reply before the progenitor is told.
-func TestListenAndServeServesBeforeReportingReady(t *testing.T) {
-	send, sent := sendStub()
-
-	// Not t.TempDir(): its path can exceed the unix socket path limit.
+// testSocket returns a unix socket path for a test worker to listen on. It
+// avoids t.TempDir(), whose path can exceed the unix socket path limit.
+func testSocket(t *testing.T) string {
 	dir, err := os.MkdirTemp("", "nrd")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "nr.sock")
+	return filepath.Join(dir, "nr.sock")
+}
 
+// dialWorker connects to the worker listening on sock, retrying until it
+// listens.
+func dialWorker(t *testing.T, sock string) net.Conn {
+	for deadline := time.Now().Add(time.Second); ; {
+		conn, err := net.Dial("unix", sock)
+		if err == nil {
+			t.Cleanup(func() { conn.Close() })
+			return conn
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("worker not listening: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// testProcessor returns a processor whose collector calls all fail.
+func testProcessor() *newrelic.Processor {
 	noCollector := collector.ClientFn(func(*collector.RpmCmd, collector.RpmControls) collector.RPMResponse {
 		return collector.RPMResponse{Err: errors.New("no collector in this test")}
 	})
-	p := newrelic.NewProcessor(newrelic.ProcessorConfig{Client: noCollector})
+	return newrelic.NewProcessor(newrelic.ProcessorConfig{Client: noCollector})
+}
+
+// While the worker waits to report ready, it already serves agents: an
+// appinfo query gets its reply before the progenitor is told.
+func TestListenAndServeServesBeforeReportingReady(t *testing.T) {
+	send, sent := sendStub()
+	sock := testSocket(t)
+
+	p := testProcessor()
 	go p.Run()
 	t.Cleanup(p.CleanExit)
 
@@ -130,18 +156,7 @@ func TestListenAndServeServesBeforeReportingReady(t *testing.T) {
 	ready := make(chan struct{})
 	listenAndServe(ctx, sock, make(chan error, 1), p, true, ready, send)
 
-	var conn net.Conn
-	for deadline := time.Now().Add(time.Second); ; {
-		if conn, err = net.Dial("unix", sock); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("worker not listening: %v", err)
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	defer conn.Close()
-
+	conn := dialWorker(t, sock)
 	query, err := flatbuffersdata.MarshalAppInfo(&flatbuffersdata.SampleAppInfo)
 	if err != nil {
 		t.Fatal(err)
@@ -167,5 +182,58 @@ func TestListenAndServeServesBeforeReportingReady(t *testing.T) {
 	case <-sent:
 	case <-time.After(time.Second):
 		t.Fatal("not reported ready after ready was closed")
+	}
+}
+
+// The ready path runWorker wires up: workerReady's channel, through
+// listenAndServe. Started by the agent, the worker reports ready only once
+// the processor has its utilization data; started any other way, as soon as
+// it listens. The processor gathers the data only once Run starts, so the
+// test holds it back by starting Run late.
+func TestListenAndServeReadyFollowsUtilization(t *testing.T) {
+	for _, agent := range []bool{true, false} {
+		t.Run(fmt.Sprintf("agent=%v", agent), func(t *testing.T) {
+			send, sent := sendStub()
+			sock := testSocket(t)
+			p := testProcessor()
+
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			listenAndServe(ctx, sock, make(chan error, 1), p, true, workerReady(&Config{Agent: agent}, p), send)
+			dialWorker(t, sock)
+
+			if !agent {
+				select {
+				case <-sent:
+				case <-time.After(time.Second):
+					t.Fatal("not reported ready after listening")
+				}
+				return
+			}
+
+			select {
+			case <-sent:
+				t.Fatal("reported ready before the processor had utilization data")
+			case <-time.After(50 * time.Millisecond):
+			}
+
+			go p.Run()
+			t.Cleanup(p.CleanExit)
+
+			// Run gathers real utilization data, including a DNS lookup
+			// of newrelic.com. Where DNS doesn't answer, that lasts as long
+			// as the resolver's timeouts, so wait for the data itself, and
+			// time only the step under test.
+			select {
+			case <-p.UtilizationReady():
+			case <-time.After(2 * time.Minute):
+				t.Fatal("no utilization data after 2m")
+			}
+			select {
+			case <-sent:
+			case <-time.After(time.Second):
+				t.Fatal("not reported ready after the utilization data arrived")
+			}
+		})
 	}
 }
