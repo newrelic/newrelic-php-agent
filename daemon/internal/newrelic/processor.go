@@ -114,6 +114,7 @@ type Processor struct {
 	appConnectBackoff     time.Duration
 	cfg                   ProcessorConfig
 	util                  *utilization.Data
+	gatherUtil            func(utilization.Config) *utilization.Data // Replaced in tests
 	integrationTxnSeq     uint64
 }
 
@@ -328,6 +329,19 @@ func (p *Processor) considerConnect(app *App) {
 		p.connectAttemptChannel <- ConnectApplication(args)
 	}()
 
+}
+
+// processUtilization stores the utilization data and starts the connects
+// that had to wait for it. An appinfo query that arrives before the data
+// adds its app but starts no connect (see shouldConnect). Without this, those
+// apps would wait for their agent's next appinfo query, which the agent's
+// backoff can delay by seconds.
+func (p *Processor) processUtilization(d *utilization.Data) {
+	p.util = d
+
+	for _, app := range p.apps {
+		p.considerConnect(app)
+	}
 }
 
 func (p *Processor) processAppInfo(m AppInfoMessage) {
@@ -958,6 +972,7 @@ func NewProcessor(cfg ProcessorConfig) *Processor {
 		processorHarvestChan:  make(chan ProcessorHarvest),
 		appConnectBackoff:     limits.AppConnectAttemptBackoff,
 		cfg:                   cfg,
+		gatherUtil:            utilization.Gather,
 	}
 }
 
@@ -965,7 +980,7 @@ func (p *Processor) Run() error {
 	utilChan := make(chan *utilization.Data, 1)
 
 	go func() {
-		utilChan <- utilization.Gather(p.cfg.UtilConfig)
+		utilChan <- p.gatherUtil(p.cfg.UtilConfig)
 	}()
 
 	for {
@@ -978,8 +993,8 @@ func (p *Processor) Run() error {
 		default:
 			select {
 			case d := <-utilChan:
-				p.util = d
 				utilChan = nil // We'll never check again.
+				p.processUtilization(d)
 			case <-p.quitChan:
 				return nil
 			case d := <-p.processorHarvestChan:
