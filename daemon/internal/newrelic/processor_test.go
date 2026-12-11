@@ -1764,6 +1764,33 @@ func TestProcessUtilizationConnectsOnlyWaitingApps(t *testing.T) {
 	}
 }
 
+// UtilizationReady is closed once the utilization data has arrived, and not
+// before.
+func TestUtilizationReady(t *testing.T) {
+	gather, release := heldGather(t)
+	p := NewProcessor(ProcessorConfig{Client: connectClient})
+	p.gatherUtil = gather
+	go p.Run()
+	defer p.quit()
+
+	select {
+	case <-p.UtilizationReady():
+		t.Fatal("UtilizationReady closed before utilization data arrived")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	release()
+
+	select {
+	case <-p.UtilizationReady():
+	case <-time.After(time.Second):
+		t.Fatal("UtilizationReady not closed after utilization data arrived")
+	}
+	if p.util == nil {
+		t.Fatal("UtilizationReady closed but util is nil")
+	}
+}
+
 func TestShouldConnect(t *testing.T) {
 	p := NewProcessor(ProcessorConfig{Client: connectClient})
 	now := time.Now()

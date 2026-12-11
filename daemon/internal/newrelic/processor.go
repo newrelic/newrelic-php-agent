@@ -114,6 +114,7 @@ type Processor struct {
 	appConnectBackoff     time.Duration
 	cfg                   ProcessorConfig
 	util                  *utilization.Data
+	utilReady             chan struct{}                              // Closed once util is set
 	gatherUtil            func(utilization.Config) *utilization.Data // Replaced in tests
 	integrationTxnSeq     uint64
 }
@@ -338,6 +339,7 @@ func (p *Processor) considerConnect(app *App) {
 // backoff can delay by seconds.
 func (p *Processor) processUtilization(d *utilization.Data) {
 	p.util = d
+	close(p.utilReady)
 
 	for _, app := range p.apps {
 		p.considerConnect(app)
@@ -972,15 +974,28 @@ func NewProcessor(cfg ProcessorConfig) *Processor {
 		processorHarvestChan:  make(chan ProcessorHarvest),
 		appConnectBackoff:     limits.AppConnectAttemptBackoff,
 		cfg:                   cfg,
+		utilReady:             make(chan struct{}),
 		gatherUtil:            utilization.Gather,
 	}
+}
+
+// UtilizationReady returns a channel that is closed once the processor has
+// the utilization data it needs to connect applications. Until then, an
+// appinfo query adds the app but starts no connect (see shouldConnect).
+func (p *Processor) UtilizationReady() <-chan struct{} {
+	return p.utilReady
 }
 
 func (p *Processor) Run() error {
 	utilChan := make(chan *utilization.Data, 1)
 
 	go func() {
-		utilChan <- p.gatherUtil(p.cfg.UtilConfig)
+		start := time.Now()
+		d := p.gatherUtil(p.cfg.UtilConfig)
+		// Logged at info: with newrelic.daemon.start_timeout set, the
+		// agent's MINIT waits this long when it starts the daemon.
+		log.Infof("utilization data gathered in %v", time.Since(start).Round(time.Millisecond))
+		utilChan <- d
 	}()
 
 	for {

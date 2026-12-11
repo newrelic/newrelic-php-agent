@@ -684,7 +684,11 @@ PHP_MINIT_FUNCTION(newrelic) {
        * If `start_timeout` is set, this will be passed on to the daemon
        * via the `--wait-for-port` flag. Consequently the daemon progenitor
        * process will wait until the worker process has initialized the
-       * socket (or return after the specified timeout).
+       * socket and, because the daemon is started with `--agent`, gathered
+       * the utilization data it needs to connect an app (or return after
+       * the specified timeout). Without that data, the first appinfo query
+       * would add the app, but its connect would start only once the data
+       * arrives, too late for a short `app_connect_timeout`.
        *
        * Here `start_timeout` is set to the value of the configuration setting
        * `newrelic.daemon.start_timeout`. If no timeout was set, a default of

@@ -396,8 +396,10 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;          and "h".
 ;
 ;          The specified timeout value will be passed to the daemon via the
-;          --wait-for-port flag.  This causes daemon startup to block until a
-;          socket is acquired or until the timeout has elapsed.
+;          --wait-for-port flag.  This causes the agent, when it starts the
+;          daemon, to wait until the daemon is listening and has gathered the
+;          host's utilization data, which it needs before it can connect an
+;          application, or until the timeout has elapsed.
 ;
 ;          If setting a timeout, the recommended value is 2s to 5s.  It is
 ;          recommended to only set this timeout when instrumenting long-lived
