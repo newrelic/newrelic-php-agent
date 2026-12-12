@@ -163,6 +163,8 @@ Options:
    --wait-for-port <timeout>  Prevent forking into the background until the
                               daemon is listening on its configured port, or
                               until the timeout is hit
+                              When started by the PHP agent, also wait until
+                              the daemon has gathered utilization data
                               Default: 3s
    --watchdog-foreground      The watchdog process remains in the foreground
    --define <setting>=<value> Set a setting (as in newrelic.cfg) to a value
@@ -252,7 +254,7 @@ type Config struct {
 	IntegrationMode    bool           `config:"-"`                              // Whether to log integration test output
 	IntegrationFormat  string         `config:"-"`                              // Format for integration log output ("" or "seq")
 	AppTimeout         config.Timeout `config:"app_timeout"`                    // Inactivity timeout for applications.
-	WaitForPort        time.Duration  `config:"wait_for_port"`                  // How long to wait for the worker process to open a port.
+	WaitForPort        time.Duration  `config:"wait_for_port"`                  // How long to wait for the worker to report ready (listening; with --agent, also holding utilization data).
 }
 
 func (cfg *Config) MakeUtilConfig() utilization.Config {

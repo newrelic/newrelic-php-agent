@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1633,6 +1634,188 @@ func TestAppInfoDifferentHostname(t *testing.T) {
 		t.Error(reply)
 	}
 	p.quit()
+}
+
+// heldGather returns a gatherUtil stub that returns only once release is
+// called. The test's cleanup also calls release, so a test that fails early
+// doesn't leave the stub blocked.
+func heldGather(t *testing.T) (gather func(utilization.Config) *utilization.Data, release func()) {
+	released := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(released) }) }
+	t.Cleanup(release)
+
+	gather = func(utilization.Config) *utilization.Data {
+		<-released
+		return &utilization.Data{}
+	}
+	return gather, release
+}
+
+// An appinfo query that arrives before the utilization data starts no
+// connect. The connect starts when the data arrives, without another query.
+// An app that first asks after the data arrived connects through its query.
+// Each app gets exactly one connect.
+func TestUtilizationStartsWaitingConnect(t *testing.T) {
+	commands := make(chan string, 10)
+	client := collector.ClientFn(func(cmd *collector.RpmCmd, cs collector.RpmControls) collector.RPMResponse {
+		commands <- cmd.Name
+		return connectClient(cmd, cs)
+	})
+	gather, release := heldGather(t)
+
+	p := NewProcessor(ProcessorConfig{Client: client})
+	p.gatherUtil = gather
+	go p.Run()
+	defer p.quit()
+
+	reply := p.IncomingAppInfo(nil, &sampleAppInfo)
+	if reply.State != AppStateUnknown {
+		t.Fatalf("state before utilization data = %d, want unknown", reply.State)
+	}
+	select {
+	case cmd := <-commands:
+		t.Fatalf("%s sent before utilization data arrived", cmd)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	release()
+
+	for _, want := range []string{collector.CommandPreconnect, collector.CommandConnect} {
+		select {
+		case cmd := <-commands:
+			if cmd != want {
+				t.Fatalf("command = %s, want %s", cmd, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("no %s after utilization data arrived", want)
+		}
+	}
+
+	// The connect reply is processed by the processor's loop, after the
+	// collector call returns.
+	deadline := time.Now().Add(time.Second)
+	for reply.State != AppStateConnected && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+		reply = p.IncomingAppInfo(nil, &sampleAppInfo)
+	}
+	if reply.State != AppStateConnected {
+		t.Errorf("state after connect = %d, want connected", reply.State)
+	}
+
+	later := sampleAppInfo
+	later.Appname = "Later Application"
+	if reply := p.IncomingAppInfo(nil, &later); reply.State != AppStateUnknown {
+		t.Fatalf("state of the later app = %d, want unknown", reply.State)
+	}
+	for _, want := range []string{collector.CommandPreconnect, collector.CommandConnect} {
+		select {
+		case cmd := <-commands:
+			if cmd != want {
+				t.Fatalf("later app: command = %s, want %s", cmd, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("later app: no %s", want)
+		}
+	}
+
+	// Both apps keep asking; neither gets a second connect.
+	p.IncomingAppInfo(nil, &sampleAppInfo)
+	p.IncomingAppInfo(nil, &later)
+	select {
+	case cmd := <-commands:
+		t.Errorf("extra %s", cmd)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// When the utilization data arrives, only apps that still need a connect
+// attempt get one.
+func TestProcessUtilizationConnectsOnlyWaitingApps(t *testing.T) {
+	p := NewProcessor(ProcessorConfig{Client: connectClient})
+	p.appConnectBackoff = 2 * time.Second
+	recent := time.Now()
+
+	newApp := func(name string, state AppState, lastConnectAttempt time.Time) *App {
+		info := sampleAppInfo
+		info.Appname = name
+		app := NewApp(&info)
+		app.state = state
+		app.lastConnectAttempt = lastConnectAttempt
+		p.apps[app.Key()] = app
+		return app
+	}
+	waiting := map[AppKey]*App{}
+	for _, name := range []string{"waiting 1", "waiting 2"} {
+		app := newApp(name, AppStateUnknown, time.Time{})
+		waiting[app.Key()] = app
+	}
+	skipped := map[*App]time.Time{
+		newApp("in backoff", AppStateUnknown, recent):             recent,
+		newApp("connected", AppStateConnected, time.Time{}):       {},
+		newApp("disconnected", AppStateDisconnected, time.Time{}): {},
+		newApp("invalid", AppStateInvalidLicense, time.Time{}):    {},
+	}
+
+	p.processUtilization(&utilization.Data{})
+
+	if p.util == nil {
+		t.Error("util not set")
+	}
+	for _, app := range waiting {
+		if app.lastConnectAttempt.IsZero() {
+			t.Errorf("no connect attempt for app %q", app.info.Appname)
+		}
+	}
+	for app, lastConnectAttempt := range skipped {
+		if !app.lastConnectAttempt.Equal(lastConnectAttempt) {
+			t.Errorf("connect attempt for app %q", app.info.Appname)
+		}
+	}
+
+	for n := len(waiting); n > 0; n-- {
+		select {
+		case attempt := <-p.connectAttemptChannel:
+			if _, ok := waiting[attempt.Key]; !ok {
+				t.Errorf("connect attempt for %v, which wasn't waiting", attempt.Key)
+			}
+			delete(waiting, attempt.Key)
+		case <-time.After(time.Second):
+			t.Fatalf("no connect attempt sent for %d waiting apps", len(waiting))
+		}
+	}
+	select {
+	case attempt := <-p.connectAttemptChannel:
+		t.Errorf("extra connect attempt for %v", attempt.Key)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+// UtilizationReady is closed once the utilization data has arrived, and not
+// before.
+func TestUtilizationReady(t *testing.T) {
+	gather, release := heldGather(t)
+	p := NewProcessor(ProcessorConfig{Client: connectClient})
+	p.gatherUtil = gather
+	go p.Run()
+	defer p.quit()
+
+	select {
+	case <-p.UtilizationReady():
+		t.Fatal("UtilizationReady closed before utilization data arrived")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	release()
+
+	select {
+	case <-p.UtilizationReady():
+	case <-time.After(time.Second):
+		t.Fatal("UtilizationReady not closed after utilization data arrived")
+	}
+	if p.util == nil {
+		t.Fatal("UtilizationReady closed but util is nil")
+	}
 }
 
 func TestShouldConnect(t *testing.T) {

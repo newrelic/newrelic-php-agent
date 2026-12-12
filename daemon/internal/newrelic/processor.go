@@ -114,6 +114,8 @@ type Processor struct {
 	appConnectBackoff     time.Duration
 	cfg                   ProcessorConfig
 	util                  *utilization.Data
+	utilReady             chan struct{}                              // Closed once util is set
+	gatherUtil            func(utilization.Config) *utilization.Data // Replaced in tests
 	integrationTxnSeq     uint64
 }
 
@@ -328,6 +330,20 @@ func (p *Processor) considerConnect(app *App) {
 		p.connectAttemptChannel <- ConnectApplication(args)
 	}()
 
+}
+
+// processUtilization stores the utilization data and starts the connects
+// that had to wait for it. An appinfo query that arrives before the data
+// adds its app but starts no connect (see shouldConnect). Without this, those
+// apps would wait for their agent's next appinfo query, which the agent's
+// backoff can delay by seconds.
+func (p *Processor) processUtilization(d *utilization.Data) {
+	p.util = d
+	close(p.utilReady)
+
+	for _, app := range p.apps {
+		p.considerConnect(app)
+	}
 }
 
 func (p *Processor) processAppInfo(m AppInfoMessage) {
@@ -958,19 +974,40 @@ func NewProcessor(cfg ProcessorConfig) *Processor {
 		processorHarvestChan:  make(chan ProcessorHarvest),
 		appConnectBackoff:     limits.AppConnectAttemptBackoff,
 		cfg:                   cfg,
+		utilReady:             make(chan struct{}),
+		gatherUtil:            utilization.Gather,
 	}
+}
+
+// UtilizationReady returns a channel that is closed once the processor has
+// the utilization data it needs to connect applications. Until then, an
+// appinfo query adds the app but starts no connect (see shouldConnect).
+func (p *Processor) UtilizationReady() <-chan struct{} {
+	return p.utilReady
 }
 
 func (p *Processor) Run() error {
 	utilChan := make(chan *utilization.Data, 1)
 
 	go func() {
-		utilChan <- utilization.Gather(p.cfg.UtilConfig)
+		start := time.Now()
+		d := p.gatherUtil(p.cfg.UtilConfig)
+		// Logged at info: with newrelic.daemon.start_timeout set, the
+		// agent's MINIT waits this long when it starts the daemon.
+		log.Infof("utilization data gathered in %v", time.Since(start).Round(time.Millisecond))
+		utilChan <- d
 	}()
 
 	for {
-		// Nested select to give priority to appInfoChannel.
+		// Nested select to give priority to utilChan and appInfoChannel.
+		// A daemon started by the agent reports ready only once the
+		// utilization data is processed (see UtilizationReady), so a steady
+		// stream of appinfo queries mustn't hold it back. utilChan is ready
+		// once, then nil.
 		select {
+		case d := <-utilChan:
+			utilChan = nil // We'll never check again.
+			p.processUtilization(d)
 		case d := <-p.appInfoChannel:
 			p.processAppInfo(d)
 		case <-p.quitChan:
@@ -978,8 +1015,10 @@ func (p *Processor) Run() error {
 		default:
 			select {
 			case d := <-utilChan:
-				p.util = d
+				// Also needed here: the loop blocks in this select,
+				// and must wake when the data arrives.
 				utilChan = nil // We'll never check again.
+				p.processUtilization(d)
 			case <-p.quitChan:
 				return nil
 			case d := <-p.processorHarvestChan:

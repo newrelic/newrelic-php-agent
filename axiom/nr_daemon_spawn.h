@@ -35,7 +35,7 @@ typedef struct _nr_daemon_args_t {
                              directory  */
 
   const char* app_timeout;   /* application inactivity timeout */
-  const char* start_timeout; /* timeout for acquiring a socket */
+  const char* start_timeout; /* how long to wait for the daemon to be ready */
 
   /*
    * The following options control additional diagnostic and testing
