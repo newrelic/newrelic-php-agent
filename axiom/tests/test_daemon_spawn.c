@@ -240,6 +240,11 @@ static void test_start_timeout(void) {
   args.start_timeout = "10s";
   argv = nr_daemon_args_to_argv("newrelic-daemon", &args);
 
+  /*
+   * The daemon waits for utilization data before it reports ready only
+   * when it is started with --agent, so both flags must be there.
+   */
+  tlib_pass_if_str_equal(__func__, "--agent", nr_argv_get(argv, 1));
   pass_if_flag_has_value(argv, "--wait-for-port", "10s");
 
   nr_argv_destroy(argv);

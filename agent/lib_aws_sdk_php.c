@@ -637,12 +637,18 @@ void nr_lib_aws_sdk_php_lambda_handle(nr_segment_t* auto_segment,
   nr_free(cloud_attrs.cloud_resource_id);
 }
 
-/* This stores the compiled regex to parse AWS ARNs. The compilation happens
- * when it is first needed and is destroyed in mshutdown
+/* The compiled regex that parses Lambda function names and ARNs. MINIT
+ * compiles it and MSHUTDOWN destroys it, each time while no request thread
+ * runs (FrankenPHP can run both again; see
+ * nr_php_populate_frankenphp_process_globals). Requests only read it, and PCRE
+ * does not alter a compiled pattern while matching, so under ZTS the threads
+ * share it without a lock.
  */
 static nr_regex_t* aws_arn_regex;
 
-static void nr_aws_sdk_compile_regex(void) {
+void nr_aws_sdk_minit(void) {
+  /* Normally NULL here: MSHUTDOWN destroys it before MINIT runs again. */
+  nr_regex_destroy(&aws_arn_regex);
   aws_arn_regex = nr_regex_create(AWS_LAMBDA_ARN_REGEX, 0, 0);
 }
 
@@ -677,9 +683,9 @@ void nr_aws_sdk_lambda_client_invoke_parse_args(
     return;
   }
 
-  /* Ensure regex exists */
+  /* Compiled in MINIT; NULL only if that failed. */
   if (NULL == aws_arn_regex) {
-    nr_aws_sdk_compile_regex();
+    return;
   }
 
   /* Extract all information possible from the passed lambda name via regex */

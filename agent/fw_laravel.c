@@ -26,13 +26,6 @@
 #define PHP_PACKAGE_NAME "laravel/framework"
 
 /*
- * Known issue: users who have replaced the router service with code that
- * doesn't call Router::dispatchToRoute() _and_ have disabled
- * filtering will not get naming without adding PHP code that calls
- * newrelic_name_transaction().
- */
-
-/*
  * Forward declarations of useful static functions.
  */
 
@@ -437,16 +430,98 @@ NR_PHP_WRAPPER(nr_laravel_middleware_handle) {
 }
 NR_PHP_WRAPPER_END
 
-static void nr_laravel_wrap_middleware(zval* app TSRMLS_DC) {
+/*
+ * Purpose : Resolve a key from the Application container, catching any
+ *           exception the container throws, except exit().
+ *
+ * Params  : 1. The Application instance.
+ *           2. The key to resolve.
+ *           3. Set to true if resolving the key threw an exception other than
+ *              exit(). Left alone if it exited.
+ *
+ * Returns : The resolved value, which the caller must free with
+ *           nr_php_zval_free(), or NULL if resolving it threw or exited, or
+ *           offsetGet() couldn't be called.
+ *
+ * Note    : Resolving a key can throw, for example when a binding's
+ *           dependency cannot reach its backend. nr_laravel_kernel_handle()
+ *           resolves the exception handler before Kernel::handle() runs,
+ *           outside Laravel's own exception handling, so the exception must
+ *           not be left pending.
+ *
+ *           exit() is the exception: a binding that exits (a dd() in a
+ *           constructor while debugging) must still end the request, as it
+ *           would without the agent, so it is left pending, and *threw isn't
+ *           set: an exit isn't a failure to retry. The caller must not run
+ *           any more PHP code while it is pending. To run PHP code, the
+ *           caller must cancel the exit, as nr_laravel_kernel_handle() does:
+ *           clear it with zend_clear_exception(), and restore
+ *           EG(exit_status) to its value from before the lookup, since
+ *           exit(N) sets it before it throws.
+ */
+static zval* nr_laravel_resolve(zval* app, const char* key, bool* threw) {
+  zval* retval = NULL;
+  zval exception;
+  zval* message = NULL;
+  bool has_message = false;
+  zend_object* prior_exception = EG(exception);
+
+  retval = nr_php_call_offsetGet(app, key);
+
+  if ((NULL == EG(exception)) || (EG(exception) == prior_exception)) {
+    return retval;
+  }
+
+  nr_php_zval_free(&retval);
+
+  if (nr_php_is_exit_exception(EG(exception))) {
+    nrl_debug(NRL_FRAMEWORK, "%s: resolving %s exited", __func__, key);
+    return NULL;
+  }
+
+  *threw = true;
+
+  ZVAL_OBJ(&exception, EG(exception));
+  Z_ADDREF(exception);
+  zend_clear_exception();
+
+  message = nr_php_get_zval_base_exception_property(&exception, "message");
+  has_message = nr_php_is_zval_valid_string(message);
+  nrl_debug(NRL_FRAMEWORK, "%s: resolving %s threw %.*s: %.*s", __func__, key,
+            NRSAFELEN(nr_php_class_entry_name_length(Z_OBJCE(exception))),
+            nr_php_class_entry_name(Z_OBJCE(exception)),
+            has_message ? NRSAFELEN(Z_STRLEN_P(message)) : 0,
+            has_message ? Z_STRVAL_P(message) : "");
+
+  zval_ptr_dtor(&exception);
+  return NULL;
+}
+
+/*
+ * Params  : 1. The Application instance.
+ *           2. The HTTP kernel, or NULL to resolve it from the Application.
+ *
+ * Returns : false if resolving the HTTP kernel threw an exception other than
+ *           exit(), true otherwise.
+ */
+static bool nr_laravel_wrap_middleware(zval* app, zval* http_kernel) {
   zval* kernel = NULL;
+  zval* resolved = NULL;
   zval* middleware = NULL;
   zval* classname = NULL;
+  bool threw = false;
 
-  kernel = nr_php_call_offsetGet(
-      app, "Illuminate\\Contracts\\Http\\Kernel" TSRMLS_CC);
-
+  if (NULL == http_kernel) {
+    resolved = nr_laravel_resolve(app, "Illuminate\\Contracts\\Http\\Kernel",
+                                  &threw);
+    kernel = resolved;
+  } else {
+    kernel = http_kernel;
+  }
   if (0 == nr_php_is_zval_valid_object(kernel)) {
-    nrl_verbosedebug(NRL_FRAMEWORK, "%s: cannot get HTTP kernel", __func__);
+    if (!threw && !nr_php_is_exit_exception(EG(exception))) {
+      nrl_debug(NRL_FRAMEWORK, "%s: cannot get HTTP kernel", __func__);
+    }
     goto leave;
   }
 
@@ -498,7 +573,8 @@ static void nr_laravel_wrap_middleware(zval* app TSRMLS_DC) {
   ZEND_HASH_FOREACH_END();
 
 leave:
-  nr_php_zval_free(&kernel);
+  nr_php_zval_free(&resolved);
+  return !threw;
 }
 
 /*
@@ -546,14 +622,86 @@ static void nr_laravel_add_callback_method(const zend_class_entry* ce,
 #endif
 }
 
+/*
+ * Wrap the global middleware and the exception handler, which requires a
+ * booted Application instance.
+ *
+ * Params  : 1. The Application instance.
+ *           2. The HTTP kernel, or NULL to resolve it from the Application.
+ *
+ * Sets laravel_app_instrumented before wrapping anything, and
+ * nr_laravel_kernel_handle() skips the application while it is set. The flag
+ * is cleared again only if a container lookup threw an exception other than
+ * exit() (below). So any other wrap that fails, and a lookup that exits, isn't
+ * retried by the Kernel::handle() fallback until the flag is reset at the end
+ * of the request, which in worker mode means the end of the worker run.
+ * nr_laravel_application_boot() doesn't check the flag, so a later
+ * Application::boot() in the same request still runs this again.
+ */
+static void nr_laravel_instrument_application(zval* app, zval* http_kernel) {
+  zval* exception_handler = NULL;
+  bool kernel_threw = false;
+  bool handler_threw = false;
+
+  /*
+   * The flag lasts for the request, or for the worker run. On PHP < 7.4 the
+   * reset at each transaction start only clears is_wrapped, and the op_array
+   * keeps pointing at the transient render and report wraprecs, so they still
+   * fire in later transactions.
+   */
+  NRPRG_SHARED(laravel_app_instrumented) = true;
+
+  kernel_threw = !nr_laravel_wrap_middleware(app, http_kernel);
+
+  /*
+   * Laravel has a known interface applications can implement to supplement or
+   * replace the default error handling. This is convenient because it allows us
+   * to sensibly name transactions when an exception is thrown during routing
+   * and also to record the error.
+   *
+   * If resolving the kernel exited, the exit is still pending, so no more PHP
+   * code may run here.
+   */
+  if (!NRINI(ignore_framework_error_exception_handler)
+      && !nr_php_is_exit_exception(EG(exception))) {
+    exception_handler = nr_laravel_resolve(
+        app, "Illuminate\\Contracts\\Debug\\ExceptionHandler", &handler_threw);
+    if (nr_php_is_zval_valid_object(exception_handler)) {
+      nr_laravel_add_callback_method(Z_OBJCE_P(exception_handler),
+                                     NR_PSTR("render"),
+                                     nr_laravel_exception_render);
+
+      nr_laravel_add_callback_method(Z_OBJCE_P(exception_handler),
+                                     NR_PSTR("report"),
+                                     nr_laravel_exception_report);
+    } else if (!handler_threw && !nr_php_is_exit_exception(EG(exception))) {
+      nrl_debug(NRL_FRAMEWORK, "%s: cannot get exception handler", __func__);
+    }
+  }
+
+  nr_php_zval_free(&exception_handler);
+
+  /*
+   * A lookup that threw may succeed later, e.g. once a backend outage is
+   * over, so let the next recorded request retry. A lookup that exited isn't
+   * retried: after Application::boot() the exit ends the request, and in
+   * nr_laravel_kernel_handle() it is cancelled, so a retry would run the
+   * exiting binding, and print its output, on every request. In a
+   * long-running worker the flag otherwise stays set for the rest of the
+   * worker's run.
+   */
+  if (kernel_threw || handler_threw) {
+    NRPRG_SHARED(laravel_app_instrumented) = false;
+  }
+}
+
 NR_PHP_WRAPPER(nr_laravel_application_boot) {
   zval* this_var = NULL;
-  zval* exception_handler = NULL;
 
   NR_UNUSED_SPECIALFN;
   (void)wraprec;
 
-  this_var = nr_php_scope_get(NR_EXECUTE_ORIG_ARGS TSRMLS_CC);
+  this_var = nr_php_scope_get(NR_EXECUTE_ORIG_ARGS);
   if (0 == nr_php_is_zval_valid_object(this_var)) {
     nrl_verbosedebug(NRL_FRAMEWORK, "%s: Application object is invalid",
                      __func__);
@@ -563,34 +711,126 @@ NR_PHP_WRAPPER(nr_laravel_application_boot) {
 
   NR_PHP_WRAPPER_CALL;
 
-  nr_laravel_wrap_middleware(this_var TSRMLS_CC);
+  nr_laravel_instrument_application(this_var, NULL);
+
+end:
+  nr_php_scope_release(&this_var);
+}
+NR_PHP_WRAPPER_END
+
+/*
+ * Fallback for an application already booted before this request (long-running
+ * workers that boot while no transaction is recording). Regular requests aren't
+ * booted yet here; nr_laravel_application_boot() wraps them.
+ *
+ * Order of events on a regular request: this before-callback runs before
+ * handle() boots anything, finds $booted still unset and leaves the flag
+ * alone. handle() then boots the application, which runs
+ * nr_laravel_application_boot() and sets the flag.
+ */
+NR_PHP_WRAPPER(nr_laravel_kernel_handle) {
+  zval* this_var = NULL;
+  zval* app = NULL;
+  zval* booted = NULL;
+
+  NR_UNUSED_SPECIALFN;
+  (void)wraprec;
+
+  NR_PHP_WRAPPER_REQUIRE_FRAMEWORK(NR_FW_LARAVEL);
+
+  if (NRPRG_SHARED(laravel_app_instrumented)) {
+    NR_PHP_WRAPPER_LEAVE;
+  }
 
   /*
-   * Laravel has a known interface applications can implement to supplement or
-   * replace the default error handling. This is convenient because it allows us
-   * to sensibly name transactions when an exception is thrown during routing
-   * and also to record the error.
+   * Read Application::$booted (a protected property in every Laravel with
+   * Http\Kernel, i.e. 5.0+) rather than call isBooted(), to avoid a call into
+   * PHP code on every request. On a regular request $booted is still false
+   * here, because handle() hasn't booted the application yet.
    */
-  if (!NRINI(ignore_framework_error_exception_handler)) {
-    exception_handler = nr_php_call_offsetGet(
-        this_var, "Illuminate\\Contracts\\Debug\\ExceptionHandler" TSRMLS_CC);
-    if (nr_php_is_zval_valid_object(exception_handler)) {
-      nr_laravel_add_callback_method(Z_OBJCE_P(exception_handler),
-                                     NR_PSTR("render"),
-                                     nr_laravel_exception_render TSRMLS_CC);
+  this_var = nr_php_scope_get(NR_EXECUTE_ORIG_ARGS);
+  if (!nr_php_is_zval_valid_object(this_var)) {
+    nrl_verbosedebug(NRL_FRAMEWORK, "%s: Kernel object is invalid", __func__);
+    goto end;
+  }
 
-      nr_laravel_add_callback_method(Z_OBJCE_P(exception_handler),
-                                     NR_PSTR("report"),
-                                     nr_laravel_exception_report TSRMLS_CC);
-    } else {
-      nrl_verbosedebug(NRL_FRAMEWORK, "%s: cannot get exception handler",
-                       __func__);
+  /*
+   * Kernel::$app can hold anything a subclass assigns. Check that it is an
+   * object before Z_OBJCE_P() below dereferences it as one, and before
+   * nr_php_get_zval_object_property(), which would read a "booted" key from
+   * an array.
+   */
+  app = nr_php_get_zval_object_property(this_var, "app");
+  if (!nr_php_is_zval_valid_object(app)) {
+    nrl_verbosedebug(NRL_FRAMEWORK, "%s: Kernel::$app is not an object",
+                     __func__);
+    goto end;
+  }
+
+  /*
+   * Reading a property the class doesn't declare calls its __get(), which is
+   * the call into PHP code this avoids, and which can throw: Laravel's
+   * Container::__get() throws for an unbound key.
+   */
+  if (NULL
+      == zend_hash_str_find_ptr(&Z_OBJCE_P(app)->properties_info,
+                                NR_PSTR("booted"))) {
+    nrl_verbosedebug(NRL_FRAMEWORK, "%s: %.*s does not declare $booted",
+                     __func__,
+                     NRSAFELEN(nr_php_class_entry_name_length(Z_OBJCE_P(app))),
+                     nr_php_class_entry_name(Z_OBJCE_P(app)));
+    goto end;
+  }
+
+  booted = nr_php_get_zval_object_property(app, "booted");
+  if (nr_php_is_zval_true(booted)) {
+    /*
+     * app points into the kernel's property table. Hold a reference of our
+     * own, as the exception handler's lookup runs PHP code that could
+     * reassign Kernel::$app.
+     */
+    zval* app_ref = nr_php_zval_alloc();
+    /*
+     * exit() sets the exit status before it throws, and cancelling the exit
+     * leaves it set. Restored below with the cancel.
+     */
+    int exit_status = EG(exit_status);
+
+    ZVAL_COPY(app_ref, app);
+    nrl_verbosedebug(NRL_FRAMEWORK, "%s: wrapping booted application",
+                     __func__);
+    /*
+     * Wrap the middleware of the kernel serving this request, rather than
+     * resolve the kernel from the container: that lookup could run user code,
+     * throw or exit, and could return a different kernel.
+     */
+    nr_laravel_instrument_application(app_ref, this_var);
+    nr_php_zval_free(&app_ref);
+
+    /*
+     * The original handle() runs after this callback, and with an exit()
+     * pending it never returned in testing (the process busy-looped). Unlike
+     * after Application::boot(), where the exit ends the request, here it has
+     * to be cancelled, and handle() serves the request. The flag stays set,
+     * so later requests don't run the exiting lookup again.
+     *
+     * The exit's status goes with it. A dd() exits with 1, and FrankenPHP
+     * reads the status when the worker script ends: left set, it would count
+     * the worker's next clean stop as a crash. Under the CLI SAPI it would
+     * be the process's exit code.
+     */
+    if (nr_php_is_exit_exception(EG(exception))) {
+      nrl_debug(NRL_FRAMEWORK, "%s: cancelling exit() from a container lookup",
+                __func__);
+      zend_clear_exception();
+      EG(exit_status) = exit_status;
     }
   }
 
 end:
-  nr_php_zval_free(&exception_handler);
   nr_php_scope_release(&this_var);
+
+  NR_PHP_WRAPPER_CALL;
 }
 NR_PHP_WRAPPER_END
 
@@ -602,8 +842,8 @@ NR_PHP_WRAPPER_END
  * In this case, `nr_txn_set_path` is called after `NR_PHP_WRAPPER_CALL` with
  * `NR_OK_TO_OVERWRITE` and as this corresponds to the OAPI default of calling
  * the wrapped function callback in func_end, there are no changes required to
- * ensure OAPI compatibility. This entails that the first call to this function
- * gets to name the txn.
+ * ensure OAPI compatibility. This entails that the last call to this function
+ * to finish gets to name the txn.
  */
 NR_PHP_WRAPPER(nr_laravel_router_method_with_request) {
   zval* request = NULL;
@@ -644,9 +884,11 @@ NR_PHP_WRAPPER_END
 
 /*
  * Illuminate\Foundation\Application::__construct() is the earliest chance
- * to detect the Laravel version and apply the corresponding instrumentation.
- * The version number is only available via the Application::VERSION constant,
- * which we cannot access until after the class has been parsed.
+ * to detect the Laravel version. Report the laravel/framework package and its
+ * version, and wrap Application::boot(), which wraps the middleware and the
+ * exception handler. The version number is only available via the
+ * Application::VERSION constant, which we cannot access until after the class
+ * has been parsed.
  */
 NR_PHP_WRAPPER(nr_laravel_application_construct) {
   zval* this_var = nr_php_scope_get(NR_EXECUTE_ORIG_ARGS TSRMLS_CC);
@@ -669,24 +911,6 @@ NR_PHP_WRAPPER(nr_laravel_application_construct) {
   nr_php_wrap_user_function(
       NR_PSTR("Illuminate\\Foundation\\Application::boot"),
       nr_laravel_application_boot TSRMLS_CC);
-
-  /*
-   * If router filtering is disabled, then the filter installed by the previous
-   * callback will never fire. These callbacks attempt to mitigate that, but
-   * won't cover the (currently unsupported) case where the router service has
-   * been replaced and the normal Illuminate\Routing\Router methods aren't
-   * called.
-   *
-   * If router filtering is enabled, then we may set the transaction name
-   * multiple times. This isn't considered to be an issue, as the last one will
-   * win, and that's almost certain to be the correct one. If this turns out to
-   * cause more performance overhead than we're comfortable with, then the
-   * simple fix would be to check if filtering is enabled in
-   * nr_laravel_router_method_with_request.
-   */
-  nr_php_wrap_user_function(
-      NR_PSTR("Illuminate\\Routing\\Router::prepareResponse"),
-      nr_laravel_router_method_with_request TSRMLS_CC);
 
   NR_PHP_WRAPPER_CALL;
 
@@ -918,12 +1142,10 @@ void nr_laravel_enable(TSRMLS_D) {
                   NR_NOT_OK_TO_OVERWRITE);
 
   /*
-   * This is tricky: we want to install a callback using Application::after(),
-   * but we want to do it after services have been set up (and overridden, if
-   * the user is replacing one or more services), since Application::after() is
-   * dependent on having the right router service available. The best place to
-   * do so depends on the version of Laravel. Wait until the Application class
-   * has been loaded to install the callback.
+   * Wait until the Application class has been loaded to detect the Laravel
+   * version. The callback only reports the laravel/framework package and its
+   * version, and wraps Application::boot(), which wraps the middleware and the
+   * exception handler.
    */
   nr_php_wrap_user_function(
       NR_PSTR("Illuminate\\Foundation\\Application::__construct"),
@@ -939,11 +1161,32 @@ void nr_laravel_enable(TSRMLS_D) {
   nr_php_wrap_user_function(
       NR_PSTR("Illuminate\\Routing\\RouteCollection::getRouteForMethods"),
       nr_laravel_routes_get_route_for_methods TSRMLS_CC);
+
   /*
-   * Listen for Artisan commands so we can name those appropriately.
+   * Name the transaction after the matched route. The callback doesn't depend
+   * on the Application::__construct or Application::boot callbacks having run,
+   * which is why it is installed here, on detection. It won't cover the
+   * (currently unsupported) case where the router service has been replaced and
+   * the normal Illuminate\Routing\Router methods aren't called.
+   *
+   * Other Laravel callbacks may also name the transaction. This isn't
+   * considered to be an issue, as the last one will win, and that's almost
+   * certain to be the correct one.
+   */
+  nr_php_wrap_user_function(
+      NR_PSTR("Illuminate\\Routing\\Router::prepareResponse"),
+      nr_laravel_router_method_with_request);
+
+  /*
+   * Wrap an application that was already booted before the request, which
+   * nr_laravel_application_boot() can't see, and listen for Artisan commands
+   * so we can name those appropriately.
    */
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO \
     && !defined OVERWRITE_ZEND_EXECUTE_DATA
+  nr_php_wrap_user_function_before_after_clean(
+      NR_PSTR("Illuminate\\Foundation\\Http\\Kernel::handle"),
+      nr_laravel_kernel_handle, NULL, NULL);
   nr_php_wrap_user_function_before_after_clean(
       NR_PSTR("Symfony\\Component\\Console\\Application::doRun"),
       nr_laravel_console_application_dorun, NULL, NULL);
@@ -975,6 +1218,9 @@ void nr_laravel_enable(TSRMLS_D) {
       NR_PSTR("Illuminate\\Queue\\Worker::daemonShouldRun"),
       nr_laravel_queue_restart_transaction, NULL, NULL);
 #else
+  nr_php_wrap_user_function(
+      NR_PSTR("Illuminate\\Foundation\\Http\\Kernel::handle"),
+      nr_laravel_kernel_handle);
   nr_php_wrap_user_function(
       NR_PSTR("Symfony\\Component\\Console\\Application::doRun"),
       nr_laravel_console_application_dorun TSRMLS_CC);

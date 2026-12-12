@@ -23,7 +23,6 @@
 /*
  * Current version naming scheme is gemstones
  *
- *   viburnum           18Mar2024 (10.19)
  *   wallflower         06May2024 (10.20)
  *   xerophyllum        20May2024 (10.21)
  *   yarrow             26Jun2024 (10.22)
@@ -52,8 +51,9 @@
  *   variscite          21Sept2026 (12.11)
  *   witherite          21Oct2026 (12.12)
  *   xenotime           17Nov2026 (12.13)
+ *   yoderite           09Dec2026 (12.14)
  */
-#define NR_CODENAME "yoderite"
+#define NR_CODENAME "zircon"
 
 const char* nr_version(void) {
   return NR_STR2(NR_VERSION);

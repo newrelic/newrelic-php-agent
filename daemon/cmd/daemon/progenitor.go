@@ -53,7 +53,23 @@ func runProgenitor(cfg *Config) {
 			log.Debugf("worker has indicated that it is ready to receive connections; exiting the progenitor")
 
 		case signal.WorkerTimeout:
-			log.Errorf("did not receive notice after %v that the worker was ready", cfg.WaitForPort)
+			if cfg.Agent {
+				// The worker of a daemon spawned by the agent reports
+				// ready only once it also has utilization data (see
+				// workerReady), which can take longer than a short
+				// newrelic.daemon.start_timeout. If that is the cause,
+				// the daemon keeps starting and the agent just stops
+				// waiting. Two other causes raising the timeout can't
+				// fix: another daemon holds the pidfile, so this one
+				// started no worker, or the worker failed to listen,
+				// which it logs.
+				log.Warnf("did not receive notice after %v that the worker was ready:"+
+					" another daemon may already be running, the worker may have failed to listen,"+
+					" or it may still be gathering the utilization data it needs to connect"+
+					" applications (newrelic.daemon.start_timeout may be too short)", cfg.WaitForPort)
+			} else {
+				log.Errorf("did not receive notice after %v that the worker was ready", cfg.WaitForPort)
+			}
 			setExitStatus(2)
 
 		default:

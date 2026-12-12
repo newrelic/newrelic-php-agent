@@ -114,6 +114,8 @@ type Processor struct {
 	appConnectBackoff     time.Duration
 	cfg                   ProcessorConfig
 	util                  *utilization.Data
+	utilReady             chan struct{}                              // Closed once util is set
+	gatherUtil            func(utilization.Config) *utilization.Data // Replaced in tests
 	integrationTxnSeq     uint64
 }
 
@@ -328,6 +330,20 @@ func (p *Processor) considerConnect(app *App) {
 		p.connectAttemptChannel <- ConnectApplication(args)
 	}()
 
+}
+
+// processUtilization stores the utilization data and starts the connects
+// that had to wait for it. An appinfo query that arrives before the data
+// adds its app but starts no connect (see shouldConnect). Without this, those
+// apps would wait for their agent's next appinfo query, which the agent's
+// backoff can delay by seconds.
+func (p *Processor) processUtilization(d *utilization.Data) {
+	p.util = d
+	close(p.utilReady)
+
+	for _, app := range p.apps {
+		p.considerConnect(app)
+	}
 }
 
 func (p *Processor) processAppInfo(m AppInfoMessage) {
@@ -740,7 +756,7 @@ func harvestByType(ah *AppHarvest, args *harvestArgs, ht HarvestType) {
 			metrics := harvest.Metrics
 			harvest.addInstanceReportingMetric(metrics)
 			harvest.createHttpErrorMetrics(metrics)
-			harvest.pidSet = make(map[int]struct{})
+			harvest.pidSet = make(map[pidKey]struct{})
 			harvest.Metrics = NewMetricTable(limits.MaxMetrics, time.Now())
 			harvest.httpErrorSet = make(map[int]float64)
 
@@ -958,19 +974,40 @@ func NewProcessor(cfg ProcessorConfig) *Processor {
 		processorHarvestChan:  make(chan ProcessorHarvest),
 		appConnectBackoff:     limits.AppConnectAttemptBackoff,
 		cfg:                   cfg,
+		utilReady:             make(chan struct{}),
+		gatherUtil:            utilization.Gather,
 	}
+}
+
+// UtilizationReady returns a channel that is closed once the processor has
+// the utilization data it needs to connect applications. Until then, an
+// appinfo query adds the app but starts no connect (see shouldConnect).
+func (p *Processor) UtilizationReady() <-chan struct{} {
+	return p.utilReady
 }
 
 func (p *Processor) Run() error {
 	utilChan := make(chan *utilization.Data, 1)
 
 	go func() {
-		utilChan <- utilization.Gather(p.cfg.UtilConfig)
+		start := time.Now()
+		d := p.gatherUtil(p.cfg.UtilConfig)
+		// Logged at info: with newrelic.daemon.start_timeout set, the
+		// agent's MINIT waits this long when it starts the daemon.
+		log.Infof("utilization data gathered in %v", time.Since(start).Round(time.Millisecond))
+		utilChan <- d
 	}()
 
 	for {
-		// Nested select to give priority to appInfoChannel.
+		// Nested select to give priority to utilChan and appInfoChannel.
+		// A daemon started by the agent reports ready only once the
+		// utilization data is processed (see UtilizationReady), so a steady
+		// stream of appinfo queries mustn't hold it back. utilChan is ready
+		// once, then nil.
 		select {
+		case d := <-utilChan:
+			utilChan = nil // We'll never check again.
+			p.processUtilization(d)
 		case d := <-p.appInfoChannel:
 			p.processAppInfo(d)
 		case <-p.quitChan:
@@ -978,8 +1015,10 @@ func (p *Processor) Run() error {
 		default:
 			select {
 			case d := <-utilChan:
-				p.util = d
+				// Also needed here: the loop blocks in this select,
+				// and must wake when the data arrives.
 				utilChan = nil // We'll never check again.
+				p.processUtilization(d)
 			case <-p.quitChan:
 				return nil
 			case d := <-p.processorHarvestChan:
@@ -1010,13 +1049,20 @@ func (p *Processor) Run() error {
 	}
 }
 
+// TxnProcessInfo carries the OS process and thread identity of the agent
+// that sent this transaction, extracted from the flatbuffer in processBinary.
+type TxnProcessInfo struct {
+	PID      int
+	ThreadID uint64
+}
+
 type AgentDataHandler interface {
-	IncomingTxnData(id AgentRunID, sample AggregaterInto)
+	IncomingTxnData(id AgentRunID, sample AggregaterInto, meta TxnProcessInfo)
 	IncomingSpanBatch(batch SpanBatch)
 	IncomingAppInfo(id *AgentRunID, info *AppInfo) AppInfoReply
 }
 
-func integrationLog(now time.Time, id AgentRunID, format string, seq uint64, p PayloadCreator) {
+func integrationLog(now time.Time, id AgentRunID, format string, seq uint64, meta TxnProcessInfo, p PayloadCreator) {
 	if p.Empty() {
 		return
 	}
@@ -1026,13 +1072,13 @@ func integrationLog(now time.Time, id AgentRunID, format string, seq uint64, p P
 		return
 	}
 	if format == "seq" {
-		log.Infof("NR_INTEGRATION_TEST '%s' '%d' '%s'", p.Cmd(), seq, js)
+		log.Infof("NR_INTEGRATION_TEST '%s' seq=%d pid=%d thread_id=%d '%s'", p.Cmd(), seq, meta.PID, meta.ThreadID, js)
 	} else {
 		log.Infof("NR_INTEGRATION_TEST '%s' '%s'", p.Cmd(), js)
 	}
 }
 
-func (p *Processor) IncomingTxnData(id AgentRunID, sample AggregaterInto) {
+func (p *Processor) IncomingTxnData(id AgentRunID, sample AggregaterInto, meta TxnProcessInfo) {
 	if p.cfg.IntegrationMode {
 		var seq uint64
 		if p.cfg.IntegrationFormat == "seq" {
@@ -1041,16 +1087,16 @@ func (p *Processor) IncomingTxnData(id AgentRunID, sample AggregaterInto) {
 		h := NewHarvest(time.Now(), collector.NewHarvestLimits(nil))
 		sample.AggregateInto(h)
 		now := time.Now()
-		integrationLog(now, id, p.cfg.IntegrationFormat, seq, h.Metrics)
-		integrationLog(now, id, p.cfg.IntegrationFormat, seq, h.CustomEvents)
-		integrationLog(now, id, p.cfg.IntegrationFormat, seq, h.ErrorEvents)
-		integrationLog(now, id, p.cfg.IntegrationFormat, seq, h.Errors)
-		integrationLog(now, id, p.cfg.IntegrationFormat, seq, h.SlowSQLs)
-		integrationLog(now, id, p.cfg.IntegrationFormat, seq, h.SpanEvents)
-		integrationLog(now, id, p.cfg.IntegrationFormat, seq, h.TxnTraces)
-		integrationLog(now, id, p.cfg.IntegrationFormat, seq, h.TxnEvents)
-		integrationLog(now, id, p.cfg.IntegrationFormat, seq, h.LogEvents)
-		integrationLog(now, id, p.cfg.IntegrationFormat, seq, h.PhpPackages)
+		integrationLog(now, id, p.cfg.IntegrationFormat, seq, meta, h.Metrics)
+		integrationLog(now, id, p.cfg.IntegrationFormat, seq, meta, h.CustomEvents)
+		integrationLog(now, id, p.cfg.IntegrationFormat, seq, meta, h.ErrorEvents)
+		integrationLog(now, id, p.cfg.IntegrationFormat, seq, meta, h.Errors)
+		integrationLog(now, id, p.cfg.IntegrationFormat, seq, meta, h.SlowSQLs)
+		integrationLog(now, id, p.cfg.IntegrationFormat, seq, meta, h.SpanEvents)
+		integrationLog(now, id, p.cfg.IntegrationFormat, seq, meta, h.TxnTraces)
+		integrationLog(now, id, p.cfg.IntegrationFormat, seq, meta, h.TxnEvents)
+		integrationLog(now, id, p.cfg.IntegrationFormat, seq, meta, h.LogEvents)
+		integrationLog(now, id, p.cfg.IntegrationFormat, seq, meta, h.PhpPackages)
 	}
 	p.txnDataChannel <- TxnData{ID: id, Sample: sample}
 }
