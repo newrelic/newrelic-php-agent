@@ -35,6 +35,19 @@ extern zend_module_entry newrelic_module_entry;
 #define phpext_newrelic_ptr &newrelic_module_entry
 
 /*
+ * Compile guard: ZTS is only supported on PHP 8.3+. Before PHP 8.3, each
+ * thread gets its own copy of every internal function, so the agent's handler
+ * patch on an internal function reaches only the thread that ran the first
+ * RINIT. php-src 3b75f07 ("Stop copying internal functions into each
+ * thread", first in PHP 8.3.0) makes the threads share them.
+ */
+#ifdef ZTS
+#if ZEND_MODULE_API_NO < ZEND_8_3_X_API_NO
+#error "ZTS is only supported with PHP 8.3+"
+#endif
+#endif
+
+/*
  * PHP 5.5 and 7.0 both introduced a number of changes to the internal
  * representation of execute data state. These macros abstract away the vast
  * majority of those changes so the rest of the code can simply use the macros
@@ -337,6 +350,9 @@ typedef struct _ini_t {
   nriniuint_t tt_recordsql;  // newrelic.transaction_tracer.record_sql
   nrinibool_t fibers_disabled;         // newrelic.fibers.disabled
   nrinifw_t force_framework;           // newrelic.framework
+#ifdef ZTS
+  nriniuint_t frankenphp_worker_mode;  // newrelic.frankenphp.worker_mode
+#endif
   nrinibool_t guzzle_enabled;          // newrelic.guzzle.enabled
   nrinistr_t security_policies_token;  // newrelic.security_policies_token
   nrinibool_t
@@ -428,6 +444,10 @@ typedef struct _shared_globals_t {
 
   nrframework_t
       current_framework;   // Current request framework (forced or detected)
+  // Set when the agent starts instrumenting the Laravel application, and
+  // cleared again if a container lookup threw. Lasts for the request, or for
+  // the worker run.
+  bool laravel_app_instrumented;
   bool wordpress_plugins;  // set based on
                            // newrelic.framework.wordpress.hooks.options
   bool wordpress_core;     // set based on
@@ -550,6 +570,22 @@ typedef struct _shared_globals_t {
    */
   uint64_t pid;
   nr_vector_t* user_function_wrappers;
+#endif
+#if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO
+  /*
+  * transient wrappers are stored at request level for thread safety
+  */
+  struct _nruserfn_t* transient_wraprecs; /* a singly linked list */
+
+#ifdef ZTS
+  /*
+  * User instrumentation wraprec hashmaps stored at request level for ZTS
+  * thread safety. For non-ZTS, these are file-scoped statics in
+  * php_user_instrument_wraprec_hashmap.c (persisting from MINIT to MSHUTDOWN).
+  */
+  struct _nr_func_hashmap* global_funcs_ht; /* hashmap for global functions */
+  struct _nr_scope_hashmap* scope_ht;       /* hashmap for scoped methods */
+#endif /* ZTS */
 #endif
 } shared_globals_t;
 

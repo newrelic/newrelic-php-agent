@@ -7,6 +7,7 @@
 
 #include <locale.h>
 #include <math.h>
+
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,7 @@
 #include "util_random.h"
 #include "util_reply.h"
 #include "util_sampling.h"
+#include "util_syscalls.h"
 #include "util_sql.h"
 #include "util_sleep.h"
 #include "util_strings.h"
@@ -455,6 +457,9 @@ nrtxn_t* nr_txn_begin(nrapp_t* app,
   nr_status_t err = 0;
   nr_sampling_priority_t priority;
   nr_slab_t* segment_slab;
+  nr_app_harvest_stats_t* thread_harvest;
+  nr_random_t* thread_rnd;
+  int tid;
 
   if (NULL == app) {
     return 0;
@@ -482,7 +487,17 @@ nrtxn_t* nr_txn_begin(nrapp_t* app,
   nt->status.path_is_frozen = 0;
   nt->status.path_type = NR_PATH_TYPE_UNKNOWN;
   nt->agent_run_id = nr_strdup(app->agent_run_id);
-  nt->rnd = app->rnd;
+  tid = nr_gettid();
+  /*
+   * Both fetched once per request, under the app_lock this function's
+   * caller already holds (agent/php_txn.c) — not a new acquisition. Cached
+   * here for lock-free reuse for the rest of the transaction. See
+   * nr_app.h for the full per-thread-map locking contract.
+   */
+  thread_rnd = nr_app_get_or_create_thread_rnd(app, (uint64_t)tid);
+  nt->rnd = thread_rnd;
+  nt->composer_info.entry
+      = nr_app_get_or_create_thread_composer_entry(app, (uint64_t)tid);
   nt->segment_slab = segment_slab;
 
   /*
@@ -579,6 +594,7 @@ nrtxn_t* nr_txn_begin(nrapp_t* app,
   nt->parent_stacks
       = nr_hashmap_create((nr_hashmap_dtor_func_t)nr_txn_destroy_parent_stack);
   nt->current_async_context = 0;
+  nt->current_php_context_idx = 0;
 
   /*
    * Install the root segment
@@ -639,7 +655,7 @@ nrtxn_t* nr_txn_begin(nrapp_t* app,
    * The trace id will be overwritten by accepting an inbound DT
    * payload.
    */
-  guid = nr_guid_create(app->rnd);
+  guid = nr_guid_create(thread_rnd);
   nr_distributed_trace_set_txn_id(nt->distributed_trace, guid);
   nr_distributed_trace_set_trace_id(nt->distributed_trace, guid,
                                     opts->distributed_tracing_pad_trace_id);
@@ -655,8 +671,10 @@ nrtxn_t* nr_txn_begin(nrapp_t* app,
       nro_get_hash_string(nt->app_connect_reply, "primary_application_id",
                           &err));
 
-  priority = nr_generate_initial_priority(app->rnd);
-  if (nr_app_harvest_should_sample(&app->harvest, app->rnd)) {
+  priority = nr_generate_initial_priority(thread_rnd);
+  thread_harvest = nr_app_get_or_create_thread_harvest(app, (uint64_t)tid);
+  if (nr_app_harvest_should_sample(&app->adaptive_sampling_config,
+                                    thread_harvest, thread_rnd)) {
     nr_distributed_trace_set_sampled(nt->distributed_trace, true);
     priority += 1.0;
   }
@@ -3207,6 +3225,69 @@ void nr_txn_finalize_parent_stacks(nrtxn_t* txn) {
   nr_txn_end_segments_in_stack(&txn->default_parent_stack, txn);
 }
 
+typedef struct _nr_txn_open_segments_stop_time_t {
+  const nrtxn_t* txn;
+  nrtime_t stop_time;
+} nr_txn_open_segments_stop_time_t;
+
+/*
+ * Purpose : Set the stop time of the open segments in a given stack, without
+ *           removing them from the stack.
+ */
+static void nr_txn_set_stop_time_in_stack(
+    nr_stack_t* stack,
+    const nr_txn_open_segments_stop_time_t* params) {
+  size_t i;
+  size_t size;
+
+  if (NULL == stack) {
+    return;
+  }
+
+  size = nr_vector_size(stack);
+  for (i = 0; i < size; i++) {
+    nr_segment_t* segment = (nr_segment_t*)nr_vector_get(stack, i);
+
+    /*
+     * The root's stop time is the transaction's, which the caller sets.
+     */
+    if (NULL == segment || params->txn->segment_root == segment) {
+      continue;
+    }
+
+    if (0 == segment->stop_time && segment->start_time <= params->stop_time) {
+      segment->stop_time = params->stop_time;
+    }
+  }
+}
+
+/*
+ * Purpose : Wrap nr_txn_set_stop_time_in_stack so it can be passed to
+ *           nr_hashmap_apply.
+ */
+static void nr_txn_set_stop_time_in_stack_wrapper(void* value,
+                                                  const char* key NRUNUSED,
+                                                  size_t key_len NRUNUSED,
+                                                  void* user_data) {
+  nr_txn_set_stop_time_in_stack(
+      (nr_stack_t*)value, (const nr_txn_open_segments_stop_time_t*)user_data);
+}
+
+void nr_txn_set_open_segments_stop_time(nrtxn_t* txn, nrtime_t stop_time) {
+  nr_txn_open_segments_stop_time_t params;
+
+  if (NULL == txn) {
+    return;
+  }
+
+  params.txn = txn;
+  params.stop_time = stop_time;
+
+  nr_hashmap_apply(txn->parent_stacks, nr_txn_set_stop_time_in_stack_wrapper,
+                   &params);
+  nr_txn_set_stop_time_in_stack(&txn->default_parent_stack, &params);
+}
+
 const char* nr_txn_get_current_context(nrtxn_t* txn) {
   if (NULL == txn) {
     return NULL;
@@ -3217,20 +3298,64 @@ const char* nr_txn_get_current_context(nrtxn_t* txn) {
   return nr_string_get(txn->trace_strings, txn->current_async_context);
 }
 
-nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
-                                         const char* async_context) {
+nr_status_t nr_txn_set_context_stack(nrtxn_t* txn, int idx, nr_stack_t* stack) {
+  if (nrunlikely(NULL == txn || NULL == txn->parent_stacks || 0 == idx
+                 || NULL == stack)) {
+    return NR_FAILURE;
+  }
+
+  /*
+   * nr_hashmap_update() frees the stack it replaces, so the cache is cleared
+   * before the change and only set once the hashmap has the new stack.
+   */
+  txn->cached_stack_idx = 0;
+  txn->cached_stack = NULL;
+
+  nr_hashmap_index_update(txn->parent_stacks, (uint64_t)idx, (void*)stack);
+
+  txn->cached_stack_idx = idx;
+  txn->cached_stack = stack;
+  return NR_SUCCESS;
+}
+
+nr_status_t nr_txn_remove_context_stack(nrtxn_t* txn, int idx) {
+  if (nrunlikely(NULL == txn || NULL == txn->parent_stacks || 0 == idx)) {
+    return NR_FAILURE;
+  }
+
+  /*
+   * Deleting from the hashmap frees the stack, so the cache is cleared first
+   * when it holds that stack. Each stack is its own allocation, so removing
+   * the stack of another context leaves the cached one valid.
+   */
+  if (idx == txn->cached_stack_idx) {
+    txn->cached_stack_idx = 0;
+    txn->cached_stack = NULL;
+  }
+
+  return nr_hashmap_index_delete(txn->parent_stacks, (uint64_t)idx);
+}
+
+/*
+ * Purpose : Get the segment executing in an async context given as its pooled
+ *           string index. See nr_txn_get_current_segment_with_idx() in
+ *           nr_txn.h.
+ *
+ * Params  : 1. The transaction.
+ *           2. The index of the async context in txn->trace_strings, or 0 for
+ *              the main context.
+ *
+ * Returns : The current segment of the context, or NULL if the transaction is
+ *           NULL or the context has no segment.
+ */
+nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
+                                                  int async_context_idx) {
   if (nrunlikely(NULL == txn)) {
     return NULL;
   }
 
-  if (async_context) {
-    int async_context_idx = nr_string_find(txn->trace_strings, async_context);
-    if (0 == async_context_idx) {
-      return NULL;
-    }
-
-    return nr_stack_get_top(
-        nr_hashmap_index_get(txn->parent_stacks, (uint64_t)async_context_idx));
+  if (async_context_idx) {
+    return nr_stack_get_top(nr_txn_get_context_stack(txn, async_context_idx));
   }
 
   /* This is ONLY ever set with non-OAPI and PHPs less than 8. Do not assume or
@@ -3242,8 +3367,41 @@ nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
   return nr_stack_get_top(&txn->default_parent_stack);
 }
 
+/*
+ * Purpose : Get the segment executing in an async context given as a string.
+ *           See nr_txn_get_current_segment() in nr_txn.h.
+ *
+ * Params  : 1. The transaction.
+ *           2. The async context, or NULL for the main context.
+ *
+ * Returns : The current segment of the context, or NULL if the transaction is
+ *           NULL, the context is not in the string pool or has no segment.
+ */
+nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
+                                         const char* async_context) {
+  int async_context_idx = 0;
+
+  if (nrunlikely(NULL == txn)) {
+    return NULL;
+  }
+
+  if (async_context) {
+    async_context_idx = nr_string_find(txn->trace_strings, async_context);
+    if (0 == async_context_idx) {
+      return NULL;
+    }
+  }
+
+  return nr_txn_get_current_segment_with_idx(txn, async_context_idx);
+}
+
+/*
+ * Purpose : Make a segment the current segment of its async context.
+ *
+ * Params  : 1. The transaction.
+ *           2. The segment, which is pushed on the stack of its context.
+ */
 void nr_txn_set_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
-  uint64_t key;
   nr_stack_t* stack;
 
   if (nrunlikely(NULL == txn || NULL == segment)) {
@@ -3251,15 +3409,14 @@ void nr_txn_set_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
   }
 
   if (segment->async_context) {
-    key = (uint64_t)segment->async_context;
-    stack = (nr_stack_t*)nr_hashmap_index_get(txn->parent_stacks, key);
+    stack = nr_txn_get_context_stack(txn, segment->async_context);
 
     if (NULL == stack) {
       stack = nr_malloc(sizeof(nr_stack_t));
       nr_stack_init(stack, NR_STACK_DEFAULT_CAPACITY);
 
       if (NR_SUCCESS
-          != nr_hashmap_index_set(txn->parent_stacks, key, (void*)stack)) {
+          != nr_txn_set_context_stack(txn, segment->async_context, stack)) {
         /*
          * If we can't add the stack to the hashmap, then we should free it to
          * avoid a memory leak.
@@ -3286,9 +3443,7 @@ void nr_txn_retire_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
 
   if (segment->async_context) {
     nr_stack_remove_topmost(
-        (nr_stack_t*)nr_hashmap_index_get(txn->parent_stacks,
-                                          (uint64_t)segment->async_context),
-        segment);
+        nr_txn_get_context_stack(txn, segment->async_context), segment);
 
     if (NULL != segment->parent) {
       txn->current_async_context = segment->parent->async_context;
@@ -3589,15 +3744,129 @@ nr_php_package_t* nr_txn_add_php_package_from_source(
   }
 
   if (NR_PHP_PACKAGE_SOURCE_LEGACY == source
+      && NULL != txn->composer_info.entry
       && NR_COMPOSER_API_STATUS_PACKAGES_COLLECTED
-             == txn->composer_info.api_status) {
+             == txn->composer_info.entry->status) {
     // don't add packages from legacy source if packages have been detected
-    // using composer runtime api
+    // using composer runtime api. txn->composer_info.entry->status is the
+    // same cached entry->status nr_execute_handle_autoload and
+    // nr_composer_handle_autoload use — see nr_app.h for the locking
+    // contract and nr_txn_begin (this file) for where the fetch happens.
     return NULL;
   }
 
   p = nr_php_package_create_with_source(package_name, package_version, source);
   return nr_php_packages_add_package(txn->php_packages, p);
+}
+
+/*
+ * Callback for nr_php_packages_iterate(), used by
+ * nr_txn_pull_composer_packages() below to copy each package from the
+ * per-thread composer entry into the transaction's own php_packages.
+ */
+static void nr_txn_pull_composer_package_callback(void* value,
+                                                  const char* name NRUNUSED,
+                                                  size_t name_len NRUNUSED,
+                                                  void* user_data) {
+  nr_php_package_t* p = (nr_php_package_t*)value;
+  nrtxn_t* txn = (nrtxn_t*)user_data;
+
+  if (NULL == p) {
+    return;
+  }
+
+  nr_txn_add_php_package_from_source(txn, p->package_name, p->package_version,
+                                     NR_PHP_PACKAGE_SOURCE_COMPOSER);
+}
+
+/*
+ * Assumed to run only on the entry's owning thread, as part of that
+ * thread's own request lifecycle -- no locking is taken here. See the doc
+ * comment in nr_txn.h for the rationale.
+ */
+void nr_txn_pull_composer_packages(nrtxn_t* txn) {
+  nr_composer_thread_entry_t* entry;
+
+  if (NULL == txn || NULL == txn->composer_info.entry) {
+    return;
+  }
+
+  entry = txn->composer_info.entry;
+  if (entry->epoch == entry->last_sent_epoch) {
+    /* nothing new since the last successful send */
+    return;
+  }
+
+  /* iterate-and-re-add, never a raw pointer swap — protects any
+   * independent legacy/suggestion entries already in txn->php_packages
+   * from this same request */
+  nr_php_packages_iterate(entry->packages,
+                          nr_txn_pull_composer_package_callback, txn);
+  txn->composer_info.composer_pull_epoch = entry->epoch;
+
+  /*
+   * The scan that produced this data may have run with no live txn
+   * (FrankenPHP worker-mode bootstrap), in which case its own inline
+   * "detected" metric attempts (agent/lib_composer.c,
+   * agent/php_execute.c) silently no-opped. Fire whichever is still
+   * false on *this* txn -- already-true means this same scan invocation
+   * already fired it earlier in this same request. The epoch gate above
+   * already ensures only one txn per scan reaches this point, so this is
+   * exactly-once-per-scan with no new state. Deliberately read-only on
+   * these flags -- nothing downstream reads them after this point in the
+   * request, so there's nothing to update.
+   */
+  if (false == txn->composer_info.composer_detected) {
+    nrm_force_add(txn->unscoped_metrics,
+                  "Supportability/library/Composer/detected", 0);
+  }
+  if (false == txn->composer_info.autoload_detected) {
+    nrm_force_add(txn->unscoped_metrics,
+                  "Supportability/library/Autoloader/detected", 0);
+  }
+}
+
+/*
+ * Assumed to run only on the entry's owning thread, for the same reason as
+ * nr_txn_pull_composer_packages() above -- no locking is taken here. See
+ * the doc comment in nr_txn.h for the rationale.
+ */
+void nr_txn_mark_composer_packages_sent(nrtxn_t* txn) {
+  nr_composer_thread_entry_t* entry;
+
+  if (NULL == txn || NULL == txn->composer_info.entry) {
+    return;
+  }
+
+  entry = txn->composer_info.entry;
+  if (txn->composer_info.composer_pull_epoch == entry->epoch) {
+    entry->last_sent_epoch = entry->epoch;
+  }
+  /* else: a newer scan overwrote entry->packages after this txn pulled but
+   * before it reached transmit — leave last_sent_epoch alone; the newer
+   * epoch is correctly still unsent and will be picked up by a future
+   * pull */
+}
+
+/*
+ * Assumed to run only on the entry's owning thread, for the same reason as
+ * nr_txn_pull_composer_packages()/nr_txn_mark_composer_packages_sent()
+ * above -- no locking is taken here. See the doc comment in nr_txn.h for
+ * the rationale.
+ */
+void nr_txn_discard_composer_packages(nrtxn_t* txn) {
+  nr_composer_thread_entry_t* entry;
+
+  if (NULL == txn || NULL == txn->composer_info.entry) {
+    return;
+  }
+
+  entry = txn->composer_info.entry;
+  if (entry->epoch != entry->last_sent_epoch) {
+    nr_php_packages_destroy(&entry->packages);
+    entry->status = NR_COMPOSER_API_STATUS_UNSET;
+  }
+  entry->last_sent_epoch = entry->epoch;
 }
 
 nr_php_package_t* nr_txn_add_php_package(nrtxn_t* txn,
