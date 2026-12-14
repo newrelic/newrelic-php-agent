@@ -94,7 +94,7 @@ void nr_yii3_enable(TSRMLS_D) {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO \
     && !defined OVERWRITE_ZEND_EXECUTE_DATA
   nr_php_wrap_user_function_before_after_clean(
-      NR_PSTR("Yiisoft\\Router\\CurrentRoute::setRouteWithArguments"),
+      NR_PSTR("Yiisoft\\Router\\MatchingResult::fromSuccess"),
       NULL, nr_yii3_router_get_route, NULL);
 
   if (!NRINI(ignore_framework_error_exception_handler)) {
