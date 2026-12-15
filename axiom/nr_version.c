@@ -52,8 +52,9 @@
  *   witherite          21Oct2026 (12.12)
  *   xenotime           17Nov2026 (12.13)
  *   yoderite           09Dec2026 (12.14)
+ *   zircon             15Dec2026 (12.15)
  */
-#define NR_CODENAME "zircon"
+#define NR_CODENAME "asparagus"
 
 const char* nr_version(void) {
   return NR_STR2(NR_VERSION);
