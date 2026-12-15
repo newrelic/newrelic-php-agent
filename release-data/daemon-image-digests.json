@@ -2,6 +2,15 @@
   "first_image_version": "9.2.0",
   "images": [
     {
+      "digest": "sha256:59efda044fcc1d921ee9ccb25254e88c6082937a17419b5005ffa0daf4b6ae0c",
+      "platforms": {
+        "linux/amd64": "sha256:6684da554617184cef39a278ffd3e31e916da01e8b7d1d432ee40728b1970602",
+        "linux/arm64": "sha256:1cecb8665fa496a51e2c59c282ffb3ae7c93e89006028cabca3a6ce5eb1aaf6a"
+      },
+      "pushed": "2026-12-15T19:17:42.176469Z",
+      "version": "12.15.0"
+    },
+    {
       "digest": "sha256:eafdd11cb5bd08bbc47836099d153b8d978673249d4c7d39185122f6194e9111",
       "platforms": {
         "linux/amd64": "sha256:34029bf5e7467228f869a69c48b86e381e4636084e086296ec4bf6d9e5ec55ba",
