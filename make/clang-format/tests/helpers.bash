@@ -10,6 +10,12 @@ REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../../.." && pwd)"
 SCRIPTS="$REPO_ROOT/make/clang-format"
 MISFORMATTED='int f(void){return 1;}'
 
+# MISFORMATTED as clang-format writes it.
+conforming() {
+  printf '%s\n' "$MISFORMATTED" |
+    "$CLANG_FORMAT_VENV/bin/clang-format" --style=file:.clang-format --assume-filename=src/new.c
+}
+
 setup_file_venv() {
   if [ ! -x "${CLANG_FORMAT_VENV:-}/bin/git-clang-format" ]; then
     echo 'set CLANG_FORMAT_VENV to an installed venv (make bin/clang-format-venv/.installed)' >&2
@@ -25,7 +31,7 @@ isolate_env() {
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
   export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
-  unset GITHUB_ACTIONS GITHUB_BASE_REF
+  unset GITHUB_ACTIONS GITHUB_BASE_REF GIT_EXTERNAL_DIFF
 }
 
 # A repository whose branch dev has a conforming src/base.c, with branch pr checked out.
@@ -69,6 +75,18 @@ output_has() {
 summary_has() {
   if ! grep -qF -- "$1" "$BATS_TEST_TMPDIR/summary.md"; then
     echo "the summary lacks \"$1\"" >&2
+    return 1
+  fi
+}
+
+# unchecked_are <file>...: the output ends with the error that lists exactly these files as not checked.
+unchecked_are() {
+  local expected actual
+  expected="$(echo 'error: git-clang-format did not check these files, which gained C or header lines:'
+    printf '  %s\n' "$@")"
+  actual="$(printf '%s\n' "$output" | sed -n '/did not check these files/,$p')"
+  if [ "$actual" != "$expected" ]; then
+    printf 'the output does not end with:\n%s\nit is:\n%s\n' "$expected" "$output" >&2
     return 1
   fi
 }

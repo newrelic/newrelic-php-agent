@@ -3,18 +3,18 @@
 # Copyright 2026 New Relic Corporation. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Check the C and header lines that a branch changes against .clang-format, or format them, with the clang-format of
-# the venv $CLANG_FORMAT_VENV.
+# Check the C and header lines that a branch adds (a changed line counts as added) against .clang-format, or format
+# them, with the clang-format of the venv $CLANG_FORMAT_VENV. <ref> stands for merge-base(<ref>, HEAD).
 #
 # Usage: changed-lines.sh check --merge <rev>   CI: the lines the merge commit <rev> adds to its first parent
-#        changed-lines.sh check <ref>           the lines changed since <ref>, in the commits and in the working tree
+#        changed-lines.sh check <ref>           the lines added since <ref>, in the commits and in the working tree
 #        changed-lines.sh fix <ref>             the same lines, reformatted in the working tree
 #
-# check exits 0 when no C or header line changed or the changed lines follow .clang-format, 1 when they do not (the
-# diff clang-format wants is on stdout), and 2 when the check could not run, which includes git-clang-format exiting 0
-# with "no modified files to format" although C or header lines were added. fix exits 0 when it formatted the lines or
+# check exits 0 when no C or header line was added or the added lines follow .clang-format, 1 when they do not (the
+# diff clang-format wants is on stdout), and 2 when the check could not run. fix exits 0 when it formatted the lines or
 # found them formatted, and 2 when it could not run, which includes git-clang-format refusing files with unstaged
-# changes and the same skipped-files case.
+# changes. Both exit 2 when git-clang-format skips a file with added lines, check even when another file has
+# violations. It skips names that git quotes (with " or \), files that .clang-format-ignore matches, and symlinks.
 #
 # With GITHUB_STEP_SUMMARY set, it appends the report, or why the check could not run, to that file, then touches
 # $CLANG_FORMAT_REPORTED if that is set. GITHUB_BASE_REF names the base branch in the report (default dev), and
@@ -122,16 +122,38 @@ EOF
 list_changed() {
   echo "C and header files with added lines, found without git-clang-format:"
   if [ -n "$1" ]; then
-    echo "$1" | sed 's/^/  /'
+    printf '  %s\n' "${1//$'\n'/$'\n'  }"
   else
     echo "  (none)"
   fi
 }
 
+# all_checked <C and header files with added lines> <output of git-clang-format -v>
+# -v lists the files that git-clang-format checks under a heading, each indented by 4 spaces. Without the heading,
+# every file counts as not checked, so a change to that output fails the check instead of passing it.
+all_checked() {
+  local checked file unchecked='' reason
+  if [ -z "$1" ]; then
+    return
+  fi
+  checked="$(awk '$0 == "Running clang-format on the following files:" { listed = 1; next }
+    listed && /^    / { print; next } { listed = 0 }' "$2")"
+  while IFS= read -r file; do
+    if ! grep -Fqx -- "    $file" <<< "$checked"; then
+      unchecked="$unchecked"$'\n'"  $file"
+    fi
+  done <<< "$1"
+  if [ -n "$unchecked" ]; then
+    reason="git-clang-format did not check some files to which the pull request adds C or header lines"
+    cannot_run "git-clang-format did not check these files, which gained C or header lines:$unchecked" \
+      "$reason (listed in the log of this step)"
+  fi
+}
+
 # check <C and header files with added lines> <git-clang-format commits>...
 # Status 1 without a diff is a crash (an uncaught Python error exits 1). Status 0 with "no modified files to format"
-# while C or header lines were added means git-clang-format skipped every file (.clang-format-ignore, --extensions,
-# file names git quotes).
+# while C or header lines were added means git-clang-format skipped every file. The second run, with -v, lists the
+# files it checks: -v in the first run would add that list to the diff in the report.
 check() {
   local changed="$1" status=0 reason
   shift
@@ -145,37 +167,44 @@ check() {
     0)
       if [ -z "$changed" ]; then
         echo "No C or header lines changed; nothing to check."
+        return
       elif grep -qx 'no modified files to format' "$wanted"; then
         reason="git-clang-format checked no file, yet the pull request adds lines to C or header files"
         cannot_run "git-clang-format checked no file, yet C or header lines were added (listed above)" \
           "$reason (listed in the log of this step)"
-      else
-        echo "The changed lines follow .clang-format."
       fi
       ;;
-    1)
-      if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-        annotate warning "The changed lines do not follow .clang-format; see the job summary"
-        violations_summary "$wanted" >> "$GITHUB_STEP_SUMMARY"
-        reported
-      else
-        annotate warning "The changed lines do not follow .clang-format"
-      fi
-      exit 1
-      ;;
+    1) ;;
     *)
       cannot_run "git-clang-format failed with exit status $status"
       ;;
   esac
+  if [ -n "$changed" ]; then
+    git_clang_format -v --diff "$@" > "$listing" || true
+    all_checked "$changed" "$listing"
+  fi
+  if [ "$status" -eq 0 ]; then
+    echo "The changed lines follow .clang-format."
+    return
+  fi
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    annotate warning "The changed lines do not follow .clang-format; see the job summary"
+    violations_summary "$wanted" >> "$GITHUB_STEP_SUMMARY"
+    reported
+  else
+    annotate warning "The changed lines do not follow .clang-format"
+  fi
+  exit 1
 }
 
 # fix <C and header files with added lines> <git-clang-format commit>
 # Status 1 is success: git-clang-format reformatted the files it lists after "changed files:". Status 1 without that
-# list is a crash. Status 0 with "no modified files to format" is as in check.
+# list is a crash. Status 0 with "no modified files to format" is as in check. Unlike in check, -v goes in the only
+# run, whose output is no diff.
 fix() {
   local changed="$1" status=0
   shift
-  git_clang_format "$@" > "$wanted" || status=$?
+  git_clang_format -v "$@" > "$wanted" || status=$?
   cat "$wanted"
   case "$status" in
     0)
@@ -193,6 +222,7 @@ fix() {
       cannot_run "git-clang-format failed with exit status $status"
       ;;
   esac
+  all_checked "$changed" "$wanted"
 }
 
 rev='' ref=''
@@ -221,14 +251,28 @@ case "$CLANG_FORMAT_VENV" in
 esac
 cd "$(git rev-parse --show-toplevel)"
 
-# git-clang-format prints its diff with git diff, which follows the user's color and prefix settings.
+# git-clang-format prints its diff with git diff, which follows the user's color and prefix settings. It skips a file
+# whose name git quotes, which core.quotePath=false keeps git from doing for non-ASCII names.
 n="${GIT_CONFIG_COUNT:-0}"
 export "GIT_CONFIG_KEY_$n=color.diff" "GIT_CONFIG_VALUE_$n=never"
 export "GIT_CONFIG_KEY_$((n + 1))=diff.noprefix" "GIT_CONFIG_VALUE_$((n + 1))=false"
-export GIT_CONFIG_COUNT="$((n + 2))"
+export "GIT_CONFIG_KEY_$((n + 2))=core.quotePath" "GIT_CONFIG_VALUE_$((n + 2))=false"
+export GIT_CONFIG_COUNT="$((n + 3))"
+
+# git diff hands the diff to an external diff driver if one is set. No GIT_CONFIG_* value turns diff.external off: an
+# empty one makes git diff fail.
+if [ -n "${GIT_EXTERNAL_DIFF:-}" ]; then
+  message="GIT_EXTERNAL_DIFF is set, so git diff would run $GIT_EXTERNAL_DIFF instead of printing the diff of"
+  cannot_run "$message git-clang-format: unset GIT_EXTERNAL_DIFF"
+fi
+if external="$(git config --get diff.external)" && [ -n "$external" ]; then
+  message="diff.external is set, so git diff would run $external instead of printing the diff of git-clang-format:"
+  cannot_run "$message unset it (git config --unset diff.external, with --global if your global config sets it)"
+fi
 
 wanted="$(mktemp "${TMPDIR:-/tmp}/clang-format.XXXXXX")"
-trap 'rm -f "$wanted"' EXIT
+listing="$(mktemp "${TMPDIR:-/tmp}/clang-format.XXXXXX")"
+trap 'rm -f "$wanted" "$listing"' EXIT
 
 if [ -n "$rev" ]; then
   if ! git rev-parse --verify --quiet "$rev^2" > /dev/null; then

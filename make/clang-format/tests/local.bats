@@ -10,12 +10,6 @@ setup_file() {
   setup_file_venv
 }
 
-# MISFORMATTED as clang-format writes it.
-conforming() {
-  printf '%s\n' "$MISFORMATTED" |
-    "$CLANG_FORMAT_VENV/bin/clang-format" --style=file:.clang-format --assume-filename=src/new.c
-}
-
 @test "check: an uncommitted non-conforming line is reported" {
   make_repo
   pr_write src/new.c "$(conforming)"
@@ -101,4 +95,28 @@ conforming() {
 
   [ "$status" -eq 0 ]
   [ -z "$(git status --porcelain)" ]
+}
+
+@test "check: a file whose name git quotes is not checked, so the check cannot complete" {
+  make_repo
+  pr_write src/ok.c "$(conforming)"
+  pr_write 'src/a"b.c' "$MISFORMATTED"
+
+  run_local check dev
+
+  [ "$status" -eq 2 ]
+  unchecked_are '"src/a\"b.c"'
+}
+
+@test "fix: formats the files it can, then reports a file whose name git quotes" {
+  make_repo
+  pr_write src/new.c "$MISFORMATTED"
+  pr_write 'src/a"b.c' "$MISFORMATTED"
+
+  run_local fix dev
+
+  [ "$status" -eq 2 ]
+  unchecked_are '"src/a\"b.c"'
+  [ "$(cat src/new.c)" = "$(conforming)" ]
+  [ "$(cat 'src/a"b.c')" = "$MISFORMATTED" ]
 }
