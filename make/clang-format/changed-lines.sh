@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+#
+# Copyright 2026 New Relic Corporation. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Check the C and header lines that a merge commit adds or changes against .clang-format, with the clang-format of
+# the venv $CLANG_FORMAT_VENV. CI runs it on the merge commit of a pull request.
+#
+# Usage: changed-lines.sh check --merge <rev>
+#
+# Exits 0 when no C or header line changed or the changed lines follow .clang-format, 1 when they do not (the diff
+# clang-format wants is on stdout), and 2 when the check could not run, which includes git-clang-format exiting 0 with
+# "no modified files to format" although C or header lines were added.
+#
+# With GITHUB_STEP_SUMMARY set, it appends the report, or why the check could not run, to that file, then touches
+# $CLANG_FORMAT_REPORTED if that is set. GITHUB_BASE_REF names the base branch in the report (default dev), and
+# GITHUB_ACTIONS=true turns errors and warnings into annotations.
+#
+set -Eeuo pipefail
+# set -e alone exits with the status of the command that failed, which can be 1, the status for violations.
+trap 'exit 2' ERR
+
+usage() {
+  echo 'usage: changed-lines.sh check --merge <rev>' >&2
+  exit 2
+}
+
+annotate() {
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    echo "::$1::$2"
+  else
+    echo "$1: $2" >&2
+  fi
+}
+
+reported() {
+  if [ -n "${CLANG_FORMAT_REPORTED:-}" ]; then
+    touch "$CLANG_FORMAT_REPORTED"
+  fi
+}
+
+# cannot_run <message> [<reason for the summary, when <message> only makes sense on the console>]
+cannot_run() {
+  annotate error "$1"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    {
+      echo '### The clang-format check could not run'
+      echo
+      echo "The lines this pull request changes were not checked: ${2:-$1}."
+      echo 'This says nothing about the formatting of the pull request.'
+    } >> "$GITHUB_STEP_SUMMARY"
+    reported
+  fi
+  exit 2
+}
+
+exclude=':!axiom/vendor'
+
+# --binary: never the clang-format on PATH. --style=file:.clang-format: a missing .clang-format is an error (status 2),
+# not a silent fall back to LLVM style. axiom/vendor is third-party code we do not format.
+git_clang_format() {
+  "$venv/bin/git-clang-format" --binary "$venv/bin/clang-format" --style=file:.clang-format --extensions c,h \
+    "$@" -- "$exclude"
+}
+
+# c_files_with_added_lines <git diff command> <its arguments>...
+# numstat prints "<lines added><tab><lines deleted><tab><file>", with "-" for a binary file.
+c_files_with_added_lines() {
+  local tool="$1"
+  shift
+  git "$tool" --numstat "$@" -- '*.c' '*.h' "$exclude" | awk -F '\t' '$1 ~ /^[1-9]/ { print $3 }'
+}
+
+# A fence one backtick longer than the longest run in the diff (and at least 4), so no line of the diff can close it.
+# The diff is cut at 500000 bytes, below the 1 MiB that GitHub allows for the summary of a step. head -c can stop in
+# the middle of a line, which would swallow the closing fence: drop that line.
+violations_summary() {
+  local fence size
+  fence="$({ grep -oE '`+' "$1" || [ "$?" -eq 1 ]; } |
+    awk '{ if (length($0) > n) n = length($0) } END { if (n < 3) n = 3; for (i = 0; i <= n; i++) printf "`" }')"
+  size=$(( $(wc -c < "$1") ))
+  cat <<'EOF'
+### The lines this pull request changes do not follow `.clang-format`
+
+clang-format wants these changes. Only the lines the pull request adds or changes are checked,
+except that a file it renames is checked in full. clang-format reformats whole statements, so
+the diff can include unchanged lines of a statement you touched.
+
+EOF
+  echo "${fence}diff"
+  if [ "$size" -gt 500000 ]; then
+    head -c 500000 "$1" | sed '$d'
+  else
+    cat "$1"
+  fi
+  echo "$fence"
+  if [ "$size" -gt 500000 ]; then
+    echo
+    echo 'The diff is cut at 500000 bytes. The log of the check step has all of it.'
+  fi
+  cat <<'EOF'
+
+To fix them, format the lines your branch changes, from the repository root, with your changes committed
+or staged. `<remote>` is the git remote that points at newrelic/newrelic-php-agent: not `origin` if you
+work from a fork.
+
+```sh
+EOF
+  echo "git fetch <remote> $base"
+  echo "make clang-format CLANG_FORMAT_BASE=<remote>/$base"
+  echo '```'
+}
+
+# check <C and header files with added lines> <git-clang-format commits>...
+# Status 1 without a diff is a crash (an uncaught Python error exits 1). Status 0 with "no modified files to format"
+# while C or header lines were added means git-clang-format skipped every file (.clang-format-ignore, --extensions,
+# file names git quotes).
+check() {
+  local changed="$1" status=0 reason
+  shift
+  git_clang_format --diff "$@" > "$wanted" || status=$?
+  cat "$wanted"
+  if [ "$status" -eq 1 ] && ! grep -q '^diff --git ' "$wanted"; then
+    cannot_run "git-clang-format exited with status 1 but printed no diff; it probably crashed (see the log)"
+  fi
+  echo "C and header files with added lines, found without git-clang-format:"
+  if [ -n "$changed" ]; then
+    echo "$changed" | sed 's/^/  /'
+  else
+    echo "  (none)"
+  fi
+  case "$status" in
+    0)
+      if [ -z "$changed" ]; then
+        echo "No C or header lines changed; nothing to check."
+      elif grep -qx 'no modified files to format' "$wanted"; then
+        reason="git-clang-format checked no file, yet the pull request adds lines to C or header files"
+        cannot_run "git-clang-format checked no file, yet C or header lines were added (listed above)" \
+          "$reason (listed in the log of this step)"
+      else
+        echo "The changed lines follow .clang-format."
+      fi
+      ;;
+    1)
+      if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        annotate warning "The changed lines do not follow .clang-format; see the job summary"
+        violations_summary "$wanted" >> "$GITHUB_STEP_SUMMARY"
+        reported
+      else
+        annotate warning "The changed lines do not follow .clang-format"
+      fi
+      exit 1
+      ;;
+    *)
+      cannot_run "git-clang-format failed with exit status $status"
+      ;;
+  esac
+}
+
+if [ "$#" -ne 3 ] || [ "$1" != check ] || [ "$2" != --merge ]; then
+  usage
+fi
+rev="$3"
+base="${GITHUB_BASE_REF:-dev}"
+
+if ! git_error="$(git rev-parse --show-toplevel 2>&1 > /dev/null)"; then
+  cannot_run "git does not work here: $git_error"
+fi
+if [ -z "${CLANG_FORMAT_VENV:-}" ]; then
+  cannot_run 'set CLANG_FORMAT_VENV to an installed venv (make bin/clang-format-venv/.installed)'
+fi
+if ! "$CLANG_FORMAT_VENV/bin/clang-format" --version > /dev/null; then
+  message="the venv at $CLANG_FORMAT_VENV does not run on this machine (built on another OS?):"
+  cannot_run "$message delete it and reinstall it (make bin/clang-format-venv/.installed)"
+fi
+case "$CLANG_FORMAT_VENV" in
+  /*) venv="$CLANG_FORMAT_VENV" ;;
+  *) venv="$PWD/$CLANG_FORMAT_VENV" ;;
+esac
+cd "$(git rev-parse --show-toplevel)"
+
+# git-clang-format prints its diff with git diff, which follows the user's color and prefix settings.
+n="${GIT_CONFIG_COUNT:-0}"
+export "GIT_CONFIG_KEY_$n=color.diff" "GIT_CONFIG_VALUE_$n=never"
+export "GIT_CONFIG_KEY_$((n + 1))=diff.noprefix" "GIT_CONFIG_VALUE_$((n + 1))=false"
+export GIT_CONFIG_COUNT="$((n + 2))"
+
+wanted="$(mktemp "${TMPDIR:-/tmp}/clang-format.XXXXXX")"
+trap 'rm -f "$wanted"' EXIT
+
+if ! git rev-parse --verify --quiet "$rev^2" > /dev/null; then
+  message="$rev has no second parent (not a merge commit, or fetch-depth too small),"
+  cannot_run "$message so $rev^1 is not the base branch tip"
+fi
+changed="$(c_files_with_added_lines diff-tree -r --no-commit-id "$rev^1" "$rev")"
+check "$changed" "$rev^1" "$rev"
