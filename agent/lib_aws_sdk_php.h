@@ -72,7 +72,7 @@ extern char* nr_aws_arn_build(const nr_aws_partition_t* partition,
 #define AWS_SDK_PHP_KINESISCLIENT_STREAMNAME_ARG "StreamName"
 #define AWS_SDK_PHP_KINESISCLIENT_STREAMARN_ARG "StreamARN"
 #define AWS_STREAMARN_STREAM ":stream/"
-#define AWS_STREAMARN_STREAM_LEN sizeof(AWS_STREAMARN_STREAM) - 1
+#define AWS_STREAMARN_STREAM_LEN (sizeof(AWS_STREAMARN_STREAM) - 1)
 
 /* SQS */
 #define SQS_LIBRARY_NAME "SQS"
