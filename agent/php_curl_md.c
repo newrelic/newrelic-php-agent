@@ -213,7 +213,8 @@ static size_t nr_php_curl_next_multi_index(void) {
     return ++keys->multi_count;
   }
 #endif
-  return nr_hashmap_count(NRTXNGLOBAL(curl_multi_metadata));
+  /* The new handle is not in the map yet. */
+  return nr_hashmap_count(NRTXNGLOBAL(curl_multi_metadata)) + 1;
 }
 
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
@@ -324,12 +325,14 @@ static nr_php_curl_multi_md_t* get_curl_multi_metadata(const zval* mh TSRMLS_DC)
 
     if (!multi_metadata) {
       multi_metadata = nr_zalloc(sizeof(nr_php_curl_multi_md_t));
-      nr_hashmap_index_set(NRTXNGLOBAL(curl_multi_metadata), id,
-                           multi_metadata);
       async_index = nr_php_curl_next_multi_index();
       if (!nr_php_curl_multi_md_init(multi_metadata, async_index)) {
+        nr_free(multi_metadata->async_context);
         nr_free(multi_metadata);
+        return NULL;
       }
+      nr_hashmap_index_set(NRTXNGLOBAL(curl_multi_metadata), id,
+                           multi_metadata);
     }
     return multi_metadata;
 }
