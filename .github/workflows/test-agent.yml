@@ -156,6 +156,32 @@ jobs:
             echo 'This says nothing about the formatting of the pull request.'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # The bump pull request from Dependabot runs these tests with the new version of clang-format.
+  clang-format-scripts:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - name: Checkout newrelic-php-agent code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
+        with:
+          path: php-agent
+          persist-credentials: false
+      - name: Install clang-format
+        working-directory: php-agent
+        run: make/clang-format/install.sh "$RUNNER_TEMP/clang-format-venv"
+      - name: Install bats-core
+        run: |
+          git clone --quiet --depth 1 --branch v1.13.0 \
+            https://github.com/bats-core/bats-core.git "$RUNNER_TEMP/bats-core"
+          test "$(git -C "$RUNNER_TEMP/bats-core" rev-parse HEAD)" = 3bca150ec86275d6d9d5a4fd7d48ab8b6c6f3d87
+      - name: Test the clang-format scripts
+        working-directory: php-agent
+        run: |
+          CLANG_FORMAT_VENV="$RUNNER_TEMP/clang-format-venv" \
+            "$RUNNER_TEMP/bats-core/bin/bats" make/clang-format/tests
+
   daemon-unit-tests-amd64:
     runs-on: ubuntu-latest
     env:
