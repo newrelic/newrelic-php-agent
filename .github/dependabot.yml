@@ -28,6 +28,9 @@ updates:
       interval: "monthly"
     commit-message:
       prefix: "ci(release-data):"
+  # The clang-format of the clang-format-check job. A new version can change what counts as a violation, yet its bump
+  # pull request changes no C file, so the job passes on it without testing anything. Before merging one, run the new
+  # version over recently merged changes.
   - package-ecosystem: "pip"
     directory: "/.github/clang-format"
     schedule:
@@ -38,8 +41,3 @@ updates:
     # Wait a week before offering a new release, so a compromised release is likely to be pulled before it is proposed.
     cooldown:
       default-days: 7
-    # A new major version of clang-format can change what counts as a violation, so moving to one is a decision, not an
-    # automatic bump.
-    ignore:
-      - dependency-name: "clang-format"
-        update-types: ["version-update:semver-major"]

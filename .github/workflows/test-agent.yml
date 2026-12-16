@@ -94,7 +94,7 @@ jobs:
   # Advisory for now (continue-on-error), like gofmt-check: checks that the C and header lines a pull request adds or
   # changes follow .clang-format. Lines the pull request does not touch are not checked, so existing code that does not
   # follow the style is no reason to fail. clang-format works on whole statements, so a changed line can also bring the
-  # unchanged lines of its statement into the check.
+  # unchanged lines of its statement into the check, and a file the pull request renames is checked in full.
   #
   # clang-format comes from PyPI at the version pinned in .github/clang-format/requirements.txt (made by pip-compile
   # from requirements.in, with hashes), not from the runner image: the image's clang-format versions change when GitHub
@@ -106,33 +106,37 @@ jobs:
     timeout-minutes: 10
     steps:
       # The checkout of a pull request is its merge with the base branch: HEAD is the merge commit and HEAD^1 is the
-      # base branch tip it was merged onto, so HEAD^1..HEAD is what the pull request changes. Depth 2 fetches both
-      # parents.
+      # base branch tip it was merged onto, so diffing HEAD^1 against HEAD gives what the pull request changes. Depth 2
+      # fetches both parents.
       - name: Checkout newrelic-php-agent code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
         with:
           path: php-agent
           fetch-depth: 2
           persist-credentials: false
+      # Without a second parent HEAD^1 is not the base branch tip, and the check below would look at the wrong lines.
+      - name: Check that HEAD is the merge of the pull request
+        working-directory: php-agent
+        run: |
+          if ! git rev-parse --verify --quiet 'HEAD^2' > /dev/null; then
+            echo "::error::HEAD is not a merge commit, so HEAD^1 is not the base branch tip"
+            exit 1
+          fi
       # requirements.txt has the hashes of every file published for the pinned version, so a changed file on PyPI fails
-      # the install instead of running here. --only-binary keeps pip from ever building a source distribution.
+      # the install instead of running here. --only-binary keeps pip from ever building a source distribution. The
+      # runner image is printed because Python and pip come from it, even though clang-format does not.
       - name: Install clang-format
         working-directory: php-agent
         run: |
-          python3 -m venv "$RUNNER_TEMP/clang-format-venv"
-          "$RUNNER_TEMP/clang-format-venv/bin/pip" install --quiet --only-binary=:all: --require-hashes -r .github/clang-format/requirements.txt
-          "$RUNNER_TEMP/clang-format-venv/bin/clang-format" --version
-      # Soft launch only: remove this step once the runner image and the base commit have been seen on real pull requests.
-      - name: Show the runner image and the base commit
-        working-directory: php-agent
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
           echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
-          echo "HEAD^1:       $(git rev-parse HEAD^1)"
-          echo "base.sha:     $BASE_SHA"
-      # git-clang-format reads both commits, so the working tree does not matter. --binary is given so it cannot fall
-      # back to a clang-format from the image. Exit status: 0 nothing to change, 1 changes wanted, 2 or more the tool failed.
+          python3 -m venv "$RUNNER_TEMP/clang-format-venv"
+          "$RUNNER_TEMP/clang-format-venv/bin/pip" install --quiet --disable-pip-version-check \
+            --only-binary=:all: --require-hashes -r .github/clang-format/requirements.txt
+          "$RUNNER_TEMP/clang-format-venv/bin/clang-format" --version
+      # git-clang-format takes the file contents from the two commits, but clang-format looks for .clang-format in the
+      # working tree, which is HEAD here. --binary is given so it cannot fall back to a clang-format from the image.
+      # Exit status: 0 nothing to change, 1 changes wanted, 2 or more the tool failed. An uncaught Python error in
+      # git-clang-format exits 1 as well, so status 1 with an empty diff is treated as the tool failing.
       - name: Check the lines the pull request changes
         working-directory: php-agent
         env:
@@ -141,28 +145,45 @@ jobs:
           bin="$RUNNER_TEMP/clang-format-venv/bin"
           wanted="$RUNNER_TEMP/clang-format.diff"
           status=0
-          "$bin/git-clang-format" --binary "$bin/clang-format" --extensions c,h --diff HEAD^1 HEAD -- ':!axiom/vendor' > "$wanted" || status=$?
+          "$bin/git-clang-format" --binary "$bin/clang-format" --extensions c,h --diff HEAD^1 HEAD \
+            -- ':!axiom/vendor' > "$wanted" || status=$?
           cat "$wanted"
+          if [ "$status" -eq 1 ] && [ ! -s "$wanted" ]; then
+            echo "::error::git-clang-format exited with status 1 but wants no changes; it probably crashed (see above)"
+            exit 1
+          fi
           case "$status" in
             0)
               echo "The lines this pull request changes follow .clang-format."
               ;;
             1)
-              pin="$(grep -m1 '^clang-format==' .github/clang-format/requirements.in)"
+              echo "::warning::The lines this pull request changes do not follow .clang-format; see the job summary"
               {
                 echo '### The lines this pull request changes do not follow `.clang-format`'
                 echo
-                echo 'clang-format wants these changes. Only the lines the pull request adds or changes are checked.'
+                echo 'clang-format wants these changes. Only the lines the pull request adds or changes are checked,'
+                echo 'except that a file it renames is checked in full.'
                 echo
-                echo '```diff'
-                cat "$wanted"
-                echo '```'
+                echo '````diff'
+                head -c 500000 "$wanted"
+                echo '````'
+                if [ "$(wc -c < "$wanted")" -gt 500000 ]; then
+                  echo
+                  echo 'The diff is cut at 500000 bytes. The log of the check step has all of it.'
+                fi
                 echo
-                echo 'To fix them, install the version CI uses and format the lines your branch changes:'
+                echo 'To fix them, install the version CI uses into a virtual environment and format the lines your'
+                echo 'branch changes. `<remote>` is the git remote that points at newrelic/newrelic-php-agent: not'
+                echo '`origin` if you work from a fork.'
                 echo
                 echo '```sh'
-                echo "pip install $pin"
-                echo "git clang-format --extensions c,h \"\$(git merge-base origin/$BASE_REF HEAD)\""
+                echo 'venv=/tmp/clang-format-venv'
+                echo 'python3 -m venv "$venv"'
+                echo '"$venv/bin/pip" install --only-binary=:all: --require-hashes \'
+                echo '  -r .github/clang-format/requirements.txt'
+                echo "git fetch <remote> $BASE_REF"
+                echo '"$venv/bin/git-clang-format" --binary "$venv/bin/clang-format" --extensions c,h \'
+                echo "  \"\$(git merge-base <remote>/$BASE_REF HEAD)\" -- ':!axiom/vendor'"
                 echo '```'
               } >> "$GITHUB_STEP_SUMMARY"
               exit 1
