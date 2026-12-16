@@ -72,3 +72,8 @@ summary_has() {
     return 1
   fi
 }
+
+run_local() {
+  unset GITHUB_STEP_SUMMARY CLANG_FORMAT_REPORTED
+  run "$SCRIPTS/changed-lines.sh" "$1" "$2"
+}

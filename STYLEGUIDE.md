@@ -131,13 +131,14 @@ _"This does not contain everything, but what it contains is true"._
    newrelic_custom_event_t* newrelic_create_custom_event(const char* event_type);
    ```
 
-0. Format the lines you change with clang-format, using our
-   [style configuration file](.clang-format), for example with
-   `git-clang-format`. Use the version pinned in
-   [make/clang-format/requirements.in](make/clang-format/requirements.in),
-   which CI also uses to check the lines a pull request changes
-   (`pip install -r make/clang-format/requirements.txt` in a virtual
-   environment). Other versions can format some code differently.
+0. Format the lines you change with `make clang-format`, with your changes committed or
+   staged: it formats the lines your branch changes since `origin/dev`
+   (`CLANG_FORMAT_BASE=<remote>/dev` from a fork) using the clang-format version pinned in
+   [make/clang-format/requirements.in](make/clang-format/requirements.in), which CI also
+   uses. `make clang-format-check` reports without changing files. The first run installs
+   that version into `bin/clang-format-venv` in this worktree (about 7 s). Run it on the
+   host, not in `make dev-shell`, which cannot run it yet.
+   Other clang-format versions can format some code differently.
 
 0. Disregard directives from this list when other approaches are more
    beneficial to the overall goal. Do not blindly follow rules.

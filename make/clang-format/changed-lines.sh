@@ -3,14 +3,18 @@
 # Copyright 2026 New Relic Corporation. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Check the C and header lines that a merge commit adds or changes against .clang-format, with the clang-format of
-# the venv $CLANG_FORMAT_VENV. CI runs it on the merge commit of a pull request.
+# Check the C and header lines that a branch changes against .clang-format, or format them, with the clang-format of
+# the venv $CLANG_FORMAT_VENV.
 #
-# Usage: changed-lines.sh check --merge <rev>
+# Usage: changed-lines.sh check --merge <rev>   CI: the lines the merge commit <rev> adds to its first parent
+#        changed-lines.sh check <ref>           the lines changed since <ref>, in the commits and in the working tree
+#        changed-lines.sh fix <ref>             the same lines, reformatted in the working tree
 #
-# Exits 0 when no C or header line changed or the changed lines follow .clang-format, 1 when they do not (the diff
-# clang-format wants is on stdout), and 2 when the check could not run, which includes git-clang-format exiting 0 with
-# "no modified files to format" although C or header lines were added.
+# check exits 0 when no C or header line changed or the changed lines follow .clang-format, 1 when they do not (the
+# diff clang-format wants is on stdout), and 2 when the check could not run, which includes git-clang-format exiting 0
+# with "no modified files to format" although C or header lines were added. fix exits 0 when it formatted the lines or
+# found them formatted, and 2 when it could not run, which includes git-clang-format refusing files with unstaged
+# changes and the same skipped-files case.
 #
 # With GITHUB_STEP_SUMMARY set, it appends the report, or why the check could not run, to that file, then touches
 # $CLANG_FORMAT_REPORTED if that is set. GITHUB_BASE_REF names the base branch in the report (default dev), and
@@ -21,7 +25,11 @@ set -Eeuo pipefail
 trap 'exit 2' ERR
 
 usage() {
-  echo 'usage: changed-lines.sh check --merge <rev>' >&2
+  cat >&2 <<'EOF'
+usage: changed-lines.sh check --merge <rev>
+       changed-lines.sh check <ref>
+       changed-lines.sh fix <ref>
+EOF
   exit 2
 }
 
@@ -111,6 +119,15 @@ EOF
   echo '```'
 }
 
+list_changed() {
+  echo "C and header files with added lines, found without git-clang-format:"
+  if [ -n "$1" ]; then
+    echo "$1" | sed 's/^/  /'
+  else
+    echo "  (none)"
+  fi
+}
+
 # check <C and header files with added lines> <git-clang-format commits>...
 # Status 1 without a diff is a crash (an uncaught Python error exits 1). Status 0 with "no modified files to format"
 # while C or header lines were added means git-clang-format skipped every file (.clang-format-ignore, --extensions,
@@ -123,12 +140,7 @@ check() {
   if [ "$status" -eq 1 ] && ! grep -q '^diff --git ' "$wanted"; then
     cannot_run "git-clang-format exited with status 1 but printed no diff; it probably crashed (see the log)"
   fi
-  echo "C and header files with added lines, found without git-clang-format:"
-  if [ -n "$changed" ]; then
-    echo "$changed" | sed 's/^/  /'
-  else
-    echo "  (none)"
-  fi
+  list_changed "$changed"
   case "$status" in
     0)
       if [ -z "$changed" ]; then
@@ -157,10 +169,40 @@ check() {
   esac
 }
 
-if [ "$#" -ne 3 ] || [ "$1" != check ] || [ "$2" != --merge ]; then
+# fix <C and header files with added lines> <git-clang-format commit>
+# Status 1 is success: git-clang-format reformatted the files it lists after "changed files:". Status 1 without that
+# list is a crash. Status 0 with "no modified files to format" is as in check.
+fix() {
+  local changed="$1" status=0
+  shift
+  git_clang_format "$@" > "$wanted" || status=$?
+  cat "$wanted"
+  case "$status" in
+    0)
+      if [ -n "$changed" ] && grep -qx 'no modified files to format' "$wanted"; then
+        list_changed "$changed"
+        cannot_run "git-clang-format checked no file, yet C or header lines were added (listed above)"
+      fi
+      ;;
+    1)
+      if ! grep -qx 'changed files:' "$wanted"; then
+        cannot_run "git-clang-format exited with status 1 but listed no changed files; it probably crashed"
+      fi
+      ;;
+    *)
+      cannot_run "git-clang-format failed with exit status $status"
+      ;;
+  esac
+}
+
+rev='' ref=''
+if [ "$#" -eq 3 ] && [ "$1" = check ] && [ "$2" = --merge ]; then
+  rev="$3"
+elif [ "$#" -eq 2 ] && { [ "$1" = check ] || [ "$1" = fix ]; } && [ "${2#-}" = "$2" ]; then
+  ref="$2"
+else
   usage
 fi
-rev="$3"
 base="${GITHUB_BASE_REF:-dev}"
 
 if ! git_error="$(git rev-parse --show-toplevel 2>&1 > /dev/null)"; then
@@ -188,9 +230,26 @@ export GIT_CONFIG_COUNT="$((n + 2))"
 wanted="$(mktemp "${TMPDIR:-/tmp}/clang-format.XXXXXX")"
 trap 'rm -f "$wanted"' EXIT
 
-if ! git rev-parse --verify --quiet "$rev^2" > /dev/null; then
-  message="$rev has no second parent (not a merge commit, or fetch-depth too small),"
-  cannot_run "$message so $rev^1 is not the base branch tip"
+if [ -n "$rev" ]; then
+  if ! git rev-parse --verify --quiet "$rev^2" > /dev/null; then
+    message="$rev has no second parent (not a merge commit, or fetch-depth too small),"
+    cannot_run "$message so $rev^1 is not the base branch tip"
+  fi
+  changed="$(c_files_with_added_lines diff-tree -r --no-commit-id "$rev^1" "$rev")"
+  check "$changed" "$rev^1" "$rev"
+else
+  if ! git rev-parse --verify --quiet "$ref^{commit}" > /dev/null; then
+    cannot_run "cannot find $ref: fetch it, or set CLANG_FORMAT_BASE"
+  fi
+  if ! fork_point="$(git merge-base "$ref" HEAD)"; then
+    cannot_run "cannot find a commit that $ref and HEAD have in common"
+  fi
+  # A file that was only touched looks changed to git diff-files, which git-clang-format asks.
+  git update-index -q --refresh
+  changed="$(c_files_with_added_lines diff-index "$fork_point")"
+  if [ "$1" = check ]; then
+    check "$changed" "$fork_point"
+  else
+    fix "$changed" "$fork_point"
+  fi
 fi
-changed="$(c_files_with_added_lines diff-tree -r --no-commit-id "$rev^1" "$rev")"
-check "$changed" "$rev^1" "$rev"

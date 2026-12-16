@@ -1,0 +1,97 @@
+#!/usr/bin/env bats
+#
+# Copyright 2026 New Relic Corporation. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+
+load helpers
+
+setup_file() {
+  setup_file_venv
+}
+
+# MISFORMATTED as clang-format writes it.
+conforming() {
+  printf '%s\n' "$MISFORMATTED" |
+    "$CLANG_FORMAT_VENV/bin/clang-format" --style=file:.clang-format --assume-filename=src/new.c
+}
+
+@test "check: an uncommitted non-conforming line is reported" {
+  make_repo
+  pr_write src/new.c "$(conforming)"
+  printf '%s\n' "$MISFORMATTED" > src/new.c
+
+  run_local check dev
+
+  [ "$status" -eq 1 ]
+  output_has 'diff --git a/src/new.c'
+}
+
+@test "check: conforming branch commits pass" {
+  make_repo
+  pr_write src/new.c "$(conforming)"
+
+  run_local check dev
+
+  [ "$status" -eq 0 ]
+  output_has 'follow .clang-format'
+}
+
+@test "check from a subdirectory" {
+  make_repo
+  pr_write src/new.c "$MISFORMATTED"
+  cd src
+
+  run_local check dev
+
+  [ "$status" -eq 1 ]
+  output_has 'diff --git a/src/new.c'
+}
+
+@test "a missing base ref says how to fix it" {
+  make_repo
+  pr_write src/new.c "$MISFORMATTED"
+
+  run_local check no-such-ref
+
+  [ "$status" -eq 2 ]
+  output_has 'cannot find no-such-ref: fetch it, or set CLANG_FORMAT_BASE'
+}
+
+@test "fix: reformats the lines the branch changes and nothing else" {
+  make_repo
+  pr_write src/old.c "$MISFORMATTED"
+  git branch -f dev pr
+  pr_write src/new.c "$MISFORMATTED"
+  # Only the stat data of the file changes, which git diff-files reports until the index is refreshed.
+  touch -t 200001010000 src/new.c
+
+  run_local fix dev
+
+  [ "$status" -eq 0 ]
+  [ "$(cat src/new.c)" = "$(conforming)" ]
+  [ "$(cat src/old.c)" = "$MISFORMATTED" ]
+}
+
+@test "fix: refuses files with unstaged changes" {
+  make_repo
+  pr_write src/new.c "$MISFORMATTED"
+  printf '%s\n' 'int g(void){return 2;}' >> src/new.c
+  before="$(cat src/new.c)"
+
+  run_local fix dev
+
+  [ "$status" -eq 2 ]
+  output_has 'unstaged changes'
+  [ "$(cat src/new.c)" = "$before" ]
+}
+
+@test "fix: nothing to change" {
+  make_repo
+  pr_write src/new.c "$(conforming)"
+
+  run_local fix dev
+
+  [ "$status" -eq 0 ]
+  [ -z "$(git status --porcelain)" ]
+}
