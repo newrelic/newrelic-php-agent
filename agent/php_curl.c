@@ -859,6 +859,14 @@ void nr_php_curl_multi_exec_post(zval* curlres TSRMLS_DC) {
 
 #if ZEND_MODULE_API_NO < ZEND_8_0_X_API_NO /* PHP 7 */
 void nr_php_curl_multi_close(const zval* curlres) {
+  /*
+   * PHP 7 has no fibers, so code only runs in the main async context, which
+   * ending the multi segment makes current again: there is no context to save
+   * and restore here, unlike where the segment of a freed handle is ended.
+   *
+   * A multi handle that never ran has no metadata yet. Taking its segment
+   * creates the metadata, which the transaction frees at its end.
+   */
   nr_segment_t* segment = nr_php_curl_multi_md_take_segment(curlres);
 
   nr_segment_end(&segment);
