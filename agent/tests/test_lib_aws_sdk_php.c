@@ -1525,6 +1525,437 @@ static void test_nr_lib_aws_sdk_php_lambda_invoke_regex_lifecycle() {
   tlib_php_engine_destroy();
 }
 
+static void test_nr_aws_partition_for_region(void) {
+  size_t i;
+  /* One or more regions of every partition, from the aws-sdk-php endpoints. */
+  static const struct {
+    const char* region;
+    const char* partition;
+  } cases[] = {
+      {"us-east-1", "aws"},
+      {"eu-west-1", "aws"},
+      {"ap-southeast-2", "aws"},
+      {"ca-central-1", "aws"},
+      {"sa-east-1", "aws"},
+      {"me-south-1", "aws"},
+      {"af-south-1", "aws"},
+      {"il-central-1", "aws"},
+      {"mx-central-1", "aws"},
+      {"cn-north-1", "aws-cn"},
+      {"cn-northwest-1", "aws-cn"},
+      {"us-gov-east-1", "aws-us-gov"},
+      {"us-gov-west-1", "aws-us-gov"},
+      {"us-iso-east-1", "aws-iso"},
+      {"us-iso-west-1", "aws-iso"},
+      {"us-isob-east-1", "aws-iso-b"},
+      {"eu-isoe-west-1", "aws-iso-e"},
+      {"us-isof-east-1", "aws-iso-f"},
+      {"us-isof-south-1", "aws-iso-f"},
+      {"eusc-de-east-1", "aws-eusc"},
+      /* Not a region of any partition: the default partition. */
+      {"my_region", "aws"},
+      /* A region that stops before the end of a prefix. */
+      {"cn", "aws"},
+      {"us-gov", "aws"},
+      {"us-iso", "aws"},
+      {"eusc", "aws"},
+      {"", "aws"},
+      {NULL, "aws"},
+  };
+
+  for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    char* msg
+        = nr_formatf("partition of region '%s'", NRSAFESTR(cases[i].region));
+    const nr_aws_partition_t* partition
+        = nr_aws_partition_for_region(cases[i].region);
+
+    tlib_pass_if_not_null(msg, partition);
+    if (NULL != partition) {
+      tlib_pass_if_str_equal(msg, cases[i].partition, partition->name);
+    }
+    nr_free(msg);
+  }
+}
+
+static void test_nr_aws_partition_by_name(void) {
+  size_t i;
+  static const char* names[]
+      = {"aws",       "aws-cn",    "aws-us-gov", "aws-iso",
+         "aws-iso-b", "aws-iso-e", "aws-iso-f",  "aws-eusc"};
+  static const char* unknown[]
+      = {"aws-foo", "AWS", "aws-us", "aws-us-gov ", "aws:", "", NULL};
+
+  for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    const nr_aws_partition_t* partition = nr_aws_partition_by_name(names[i]);
+
+    tlib_pass_if_not_null("a known partition is found", partition);
+    if (NULL != partition) {
+      tlib_pass_if_str_equal("the partition has the name searched", names[i],
+                             partition->name);
+    }
+  }
+
+  for (i = 0; i < sizeof(unknown) / sizeof(unknown[0]); i++) {
+    tlib_pass_if_null("an unknown partition name is not found",
+                      nr_aws_partition_by_name(unknown[i]));
+  }
+}
+
+static void test_nr_aws_arn_build(void) {
+  char* arn = NULL;
+
+  /* The partition is derived from the region if none is given. */
+  arn = nr_aws_arn_build(NULL, "lambda", "us-gov-west-1", "123456789012",
+                         "function:my-function");
+  tlib_pass_if_str_equal(
+      "a GovCloud region gives the aws-us-gov partition",
+      "arn:aws-us-gov:lambda:us-gov-west-1:123456789012:function:my-function",
+      arn);
+  nr_free(arn);
+
+  arn = nr_aws_arn_build(NULL, "dynamodb", "us-east-2", "123456789012",
+                         "table/my_table");
+  tlib_pass_if_str_equal(
+      "a commercial region gives the aws partition",
+      "arn:aws:dynamodb:us-east-2:123456789012:table/my_table", arn);
+  nr_free(arn);
+
+  /* A given partition is used as is. */
+  arn = nr_aws_arn_build(nr_aws_partition_by_name("aws-cn"), "kinesis",
+                         "us-east-2", "123456789012", "stream/my_stream");
+  tlib_pass_if_str_equal(
+      "a given partition wins over the region",
+      "arn:aws-cn:kinesis:us-east-2:123456789012:stream/my_stream", arn);
+  nr_free(arn);
+
+  /* No ARN is built from an empty part. */
+  tlib_pass_if_null(
+      "NULL service",
+      nr_aws_arn_build(NULL, NULL, "us-east-2", "123456789012", "table/t"));
+  tlib_pass_if_null(
+      "empty service",
+      nr_aws_arn_build(NULL, "", "us-east-2", "123456789012", "table/t"));
+  tlib_pass_if_null("NULL region", nr_aws_arn_build(NULL, "lambda", NULL,
+                                                    "123456789012", "table/t"));
+  tlib_pass_if_null(
+      "empty region",
+      nr_aws_arn_build(NULL, "lambda", "", "123456789012", "table/t"));
+  tlib_pass_if_null(
+      "NULL account",
+      nr_aws_arn_build(NULL, "lambda", "us-east-2", NULL, "table/t"));
+  tlib_pass_if_null(
+      "empty account",
+      nr_aws_arn_build(NULL, "lambda", "us-east-2", "", "table/t"));
+  tlib_pass_if_null(
+      "NULL resource",
+      nr_aws_arn_build(NULL, "lambda", "us-east-2", "123456789012", NULL));
+  tlib_pass_if_null(
+      "empty resource",
+      nr_aws_arn_build(NULL, "lambda", "us-east-2", "123456789012", ""));
+}
+
+/*
+ * Invoke the wrapped lambda_invoke function, which compares the ARN that
+ * nr_aws_sdk_lambda_client_invoke_parse_args builds for function_name with
+ * expected_arn.
+ */
+static void check_lambda_invoke_arn(const char* function_name,
+                                    const char* expected_arn) {
+  char* args
+      = nr_formatf("array(0 => array('FunctionName' => '%s'))", function_name);
+  char* expect = nr_formatf("'%s'", expected_arn);
+  zval* array_arg = tlib_php_request_eval_expr(args);
+  zval* expect_arg = tlib_php_request_eval_expr(expect);
+  zval* expr = nr_php_call(NULL, "lambda_invoke", expect_arg, array_arg);
+
+  tlib_pass_if_not_null("Expression should evaluate.", expr);
+  nr_php_zval_free(&expr);
+  nr_php_zval_free(&expect_arg);
+  nr_php_zval_free(&array_arg);
+  nr_free(expect);
+  nr_free(args);
+}
+
+static void test_nr_lib_aws_sdk_php_lambda_invoke_partitions() {
+  tlib_php_engine_create("");
+  tlib_php_request_start();
+
+  tlib_php_request_eval("function lambda_invoke($a, $b) { return; }");
+  nr_php_wrap_user_function(NR_PSTR("lambda_invoke"),
+                            aws_lambda_invoke_wrapper);
+
+  NRINI(aws_account_id) = "111122223333";
+
+  /* A region without an ARN: the partition follows from the region. */
+  check_lambda_invoke_arn(
+      "us-gov-west-1:012345678901:function:my-function",
+      "arn:aws-us-gov:lambda:us-gov-west-1:012345678901:function:my-function");
+  check_lambda_invoke_arn("us-gov-east-1:012345678901:function:my-function:v1",
+                          "arn:aws-us-gov:lambda:us-gov-east-1:012345678901:"
+                          "function:my-function:v1");
+  check_lambda_invoke_arn(
+      "cn-north-1:012345678901:function:my-function",
+      "arn:aws-cn:lambda:cn-north-1:012345678901:function:my-function");
+  check_lambda_invoke_arn(
+      "us-iso-east-1:012345678901:function:my-function",
+      "arn:aws-iso:lambda:us-iso-east-1:012345678901:function:my-function");
+  check_lambda_invoke_arn(
+      "us-isob-east-1:012345678901:function:my-function",
+      "arn:aws-iso-b:lambda:us-isob-east-1:012345678901:function:my-function");
+  check_lambda_invoke_arn(
+      "eu-isoe-west-1:012345678901:function:my-function",
+      "arn:aws-iso-e:lambda:eu-isoe-west-1:012345678901:function:my-function");
+  check_lambda_invoke_arn(
+      "us-isof-south-1:012345678901:function:my-function",
+      "arn:aws-iso-f:lambda:us-isof-south-1:012345678901:function:my-function");
+
+  /* EUSC: the region is a prefix of the function name string. */
+  check_lambda_invoke_arn(
+      "eusc-de-east-1:012345678901:function:my-function",
+      "arn:aws-eusc:lambda:eusc-de-east-1:012345678901:function:my-function");
+  check_lambda_invoke_arn(
+      "eusc-de-east-1:my-function",
+      "arn:aws-eusc:lambda:eusc-de-east-1:111122223333:function:my-function");
+
+  /* The partition of a full ARN is kept. */
+  check_lambda_invoke_arn(
+      "arn:aws-us-gov:lambda:us-gov-west-1:012345678901:function:my-function",
+      "arn:aws-us-gov:lambda:us-gov-west-1:012345678901:function:my-function");
+  check_lambda_invoke_arn(
+      "arn:aws-cn:lambda:cn-north-1:012345678901:function:my-function:v1",
+      "arn:aws-cn:lambda:cn-north-1:012345678901:function:my-function:v1");
+  check_lambda_invoke_arn(
+      "arn:aws-eusc:lambda:eusc-de-east-1:012345678901:function:my-function",
+      "arn:aws-eusc:lambda:eusc-de-east-1:012345678901:function:my-function");
+  check_lambda_invoke_arn(
+      "arn:aws:lambda:us-east-2:012345678901:function:my-function",
+      "arn:aws:lambda:us-east-2:012345678901:function:my-function");
+
+  /* A partition that is not a known one follows from the region instead. */
+  check_lambda_invoke_arn(
+      "arn:aws-foo:lambda:us-gov-west-1:012345678901:function:my-function",
+      "arn:aws-us-gov:lambda:us-gov-west-1:012345678901:function:my-function");
+
+  /*
+   * A known partition is used as given, even when the region is in another
+   * partition. Such an ARN should not occur in practice.
+   */
+  check_lambda_invoke_arn(
+      "arn:aws:lambda:us-gov-west-1:012345678901:function:my-function",
+      "arn:aws:lambda:us-gov-west-1:012345678901:function:my-function");
+  check_lambda_invoke_arn(
+      "arn:aws-cn:lambda:us-gov-west-1:012345678901:function:my-function",
+      "arn:aws-cn:lambda:us-gov-west-1:012345678901:function:my-function");
+
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+
+/*
+ * Regions in other partitions for a Kinesis stream name. The wrapper is the
+ * one of the stream name test: it compares the cloud attributes that
+ * nr_lib_aws_sdk_php_kinesis_set_params_from_stream_name sets with the
+ * expected string.
+ */
+static void check_kinesis_partition_arn(const char* region,
+                                        const char* partition) {
+  char* obj_expr = nr_formatf("new top_class(region:'%s')", region);
+  char* test_name = nr_formatf("'Kinesis ARN of region %s'", region);
+  char* expect = nr_formatf(
+      "'cloud_resource_id:arn:%s:kinesis:%s:111122223333:stream/my_stream "
+      "region:<NULL> account_id:<NULL> destination_name:my_stream'",
+      partition, region);
+  zval* obj = tlib_php_request_eval_expr(obj_expr);
+  zval* test_name_arg = tlib_php_request_eval_expr(test_name);
+  zval* stream_name_arg = tlib_php_request_eval_expr("'my_stream'");
+  zval* expect_arg = tlib_php_request_eval_expr(expect);
+  zval* expr = NULL;
+
+  tlib_pass_if_not_null("object shouldn't be NULL", obj);
+  expr = nr_php_call(obj, "base_func", test_name_arg, stream_name_arg,
+                     expect_arg);
+  nr_php_zval_free(&expr);
+  nr_php_zval_free(&expect_arg);
+  nr_php_zval_free(&stream_name_arg);
+  nr_php_zval_free(&test_name_arg);
+  nr_php_zval_free(&obj);
+  nr_free(expect);
+  nr_free(test_name);
+  nr_free(obj_expr);
+}
+
+static void test_nr_lib_aws_sdk_php_kinesis_partitions() {
+  tlib_php_engine_create("");
+  tlib_php_request_start();
+
+  setup_inherited_classes();
+  nr_php_wrap_user_function(NR_PSTR("base_class::base_func"),
+                            aws_kinesis_set_params_from_stream_name_wrapper);
+  NRINI(aws_account_id) = "111122223333";
+
+  check_kinesis_partition_arn("us-east-2", "aws");
+  check_kinesis_partition_arn("us-gov-west-1", "aws-us-gov");
+  check_kinesis_partition_arn("cn-north-1", "aws-cn");
+  check_kinesis_partition_arn("us-isob-east-1", "aws-iso-b");
+  check_kinesis_partition_arn("eusc-de-east-1", "aws-eusc");
+
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+
+/* The same for the ARN of a DynamoDB table. */
+static void check_dynamodb_partition_arn(const char* region,
+                                         const char* partition) {
+  char* obj_expr
+      = nr_formatf("new top_class(region:'%s', port:NULL, host:NULL)", region);
+  char* test_name = nr_formatf("'DynamoDB ARN of region %s'", region);
+  char* expect = nr_formatf(
+      "'region:%s cloud_resource_id:arn:%s:dynamodb:%s:111122223333:table/"
+      "my_table_name host:dynamodb.amazonaws.com port:8000 "
+      "collection:my_table_name'",
+      region, partition, region);
+  zval* obj = tlib_php_request_eval_expr(obj_expr);
+  zval* test_name_arg = tlib_php_request_eval_expr(test_name);
+  zval* array_arg = tlib_php_request_eval_expr(
+      "array(0 => array('TableName' => 'my_table_name'))");
+  zval* expect_arg = tlib_php_request_eval_expr(expect);
+  zval* expr = NULL;
+
+  tlib_pass_if_not_null("object shouldn't be NULL", obj);
+  expr = nr_php_call(obj, "base_func", test_name_arg, array_arg, expect_arg);
+  nr_php_zval_free(&expr);
+  nr_php_zval_free(&expect_arg);
+  nr_php_zval_free(&array_arg);
+  nr_php_zval_free(&test_name_arg);
+  nr_php_zval_free(&obj);
+  nr_free(expect);
+  nr_free(test_name);
+  nr_free(obj_expr);
+}
+
+static void test_nr_lib_aws_sdk_php_dynamodb_partitions() {
+  tlib_php_engine_create("");
+  tlib_php_request_start();
+
+  setup_inherited_classes();
+  nr_php_wrap_user_function(NR_PSTR("base_class::base_func"),
+                            aws_dynamodb_set_params_wrapper);
+  NRINI(aws_account_id) = "111122223333";
+
+  check_dynamodb_partition_arn("us-east-2", "aws");
+  check_dynamodb_partition_arn("us-gov-west-1", "aws-us-gov");
+  check_dynamodb_partition_arn("cn-north-1", "aws-cn");
+  check_dynamodb_partition_arn("us-isof-south-1", "aws-iso-f");
+  check_dynamodb_partition_arn("eusc-de-east-1", "aws-eusc");
+
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+
+static void check_sqs_queueurl_valid(const char* queue_url,
+                                     char* expected_region) {
+  nr_segment_message_params_t message_params = {0};
+  nr_segment_cloud_attrs_t cloud_attrs = {0};
+  char modifiable_string[AWS_QUEUEURL_LEN_MAX];
+
+  nr_strcpy(modifiable_string, queue_url);
+  nr_lib_aws_sdk_php_sqs_parse_queueurl(modifiable_string, &message_params,
+                                        &cloud_attrs);
+  test_message_param_queueurl_settings_expect_val(
+      &message_params, &cloud_attrs, expected_region, "123456789012",
+      "SQS_QUEUE_NAME");
+}
+
+static void check_sqs_queueurl_invalid(const char* queue_url) {
+  nr_segment_message_params_t message_params = {0};
+  nr_segment_cloud_attrs_t cloud_attrs = {0};
+  char modifiable_string[AWS_QUEUEURL_LEN_MAX];
+
+  nr_strcpy(modifiable_string, queue_url);
+  nr_lib_aws_sdk_php_sqs_parse_queueurl(modifiable_string, &message_params,
+                                        &cloud_attrs);
+  test_message_param_queueurl_settings_expect_null(&message_params,
+                                                   &cloud_attrs);
+}
+
+static void test_nr_lib_aws_sdk_php_sqs_parse_queueurl_partitions() {
+  /* The host of a FIPS endpoint. */
+  check_sqs_queueurl_valid(
+      "https://sqs-fips.us-east-2.amazonaws.com/123456789012/SQS_QUEUE_NAME",
+      "us-east-2");
+  check_sqs_queueurl_valid(
+      "https://sqs-fips.us-east-2.api.aws/123456789012/SQS_QUEUE_NAME",
+      "us-east-2");
+
+  /* The dual-stack host of the commercial partition. */
+  check_sqs_queueurl_valid(
+      "https://sqs.us-east-2.api.aws/123456789012/SQS_QUEUE_NAME", "us-east-2");
+
+  /* The DNS suffix of every partition. */
+  check_sqs_queueurl_valid(
+      "https://sqs.us-gov-west-1.amazonaws.com/123456789012/SQS_QUEUE_NAME",
+      "us-gov-west-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.cn-north-1.amazonaws.com.cn/123456789012/SQS_QUEUE_NAME",
+      "cn-north-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.cn-north-1.api.amazonwebservices.com.cn/123456789012/"
+      "SQS_QUEUE_NAME",
+      "cn-north-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.us-iso-east-1.api.aws.ic.gov/123456789012/SQS_QUEUE_NAME",
+      "us-iso-east-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.us-isob-east-1.api.aws.scloud/123456789012/SQS_QUEUE_NAME",
+      "us-isob-east-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.eu-isoe-west-1.api.cloud-aws.adc-e.uk/123456789012/"
+      "SQS_QUEUE_NAME",
+      "eu-isoe-west-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.us-isof-south-1.api.aws.hci.ic.gov/123456789012/"
+      "SQS_QUEUE_NAME",
+      "us-isof-south-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.eusc-de-east-1.api.amazonwebservices.eu/123456789012/"
+      "SQS_QUEUE_NAME",
+      "eusc-de-east-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.us-iso-east-1.c2s.ic.gov/123456789012/SQS_QUEUE_NAME",
+      "us-iso-east-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.us-isob-east-1.sc2s.sgov.gov/123456789012/SQS_QUEUE_NAME",
+      "us-isob-east-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.eu-isoe-west-1.cloud.adc-e.uk/123456789012/SQS_QUEUE_NAME",
+      "eu-isoe-west-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.us-isof-south-1.csp.hci.ic.gov/123456789012/SQS_QUEUE_NAME",
+      "us-isof-south-1");
+  check_sqs_queueurl_valid(
+      "https://sqs.eusc-de-east-1.amazonaws.eu/123456789012/SQS_QUEUE_NAME",
+      "eusc-de-east-1");
+
+  /* Hosts of other domains are not AWS queue URLs. */
+  check_sqs_queueurl_invalid(
+      "https://sqs-fips.us-east-2.random.com/123456789012/SQS_QUEUE_NAME");
+  check_sqs_queueurl_invalid(
+      "https://sqs.us-east-2.amazonaws.cn/123456789012/SQS_QUEUE_NAME");
+  /* The suffix must end at the slash: this host is under evil.com. */
+  check_sqs_queueurl_invalid(
+      "https://sqs.us-east-2.amazonaws.com.evil.com/123456789012/"
+      "SQS_QUEUE_NAME");
+  check_sqs_queueurl_invalid(
+      "http://sqs-fips.us-east-2.amazonaws.com/123456789012/SQS_QUEUE_NAME");
+  /* A suffix that is only the start of the host's domain. */
+  check_sqs_queueurl_invalid(
+      "https://sqs.us-east-2.api.aws.evil.com/123456789012/SQS_QUEUE_NAME");
+  /* Truncated URLs. */
+  check_sqs_queueurl_invalid("https://sqs-fips.");
+  check_sqs_queueurl_invalid("https://sqs-fips.us-east-2.amazonaws.com");
+  check_sqs_queueurl_invalid("https://sqs.us-east-2.amazonaws.com");
+}
+
 #endif /* PHP 8.1+ */
 
 static void test_nr_lib_aws_sdk_ini() {
@@ -1552,10 +1983,17 @@ void test_main(void* p NRUNUSED) {
   tlib_php_engine_destroy();
   test_nr_lib_aws_sdk_ini();
 #if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO
+  test_nr_aws_partition_for_region();
+  test_nr_aws_partition_by_name();
+  test_nr_aws_arn_build();
   test_nr_lib_aws_sdk_php_sqs_parse_queueurl();
+  test_nr_lib_aws_sdk_php_sqs_parse_queueurl_partitions();
   test_nr_lib_aws_sdk_php_get_command_arg_value();
   test_nr_lib_aws_sdk_php_lambda_invoke();
+  test_nr_lib_aws_sdk_php_lambda_invoke_partitions();
   test_nr_lib_aws_sdk_php_lambda_invoke_regex_lifecycle();
+  test_nr_lib_aws_sdk_php_kinesis_partitions();
+  test_nr_lib_aws_sdk_php_dynamodb_partitions();
   test_nr_lib_aws_sdk_php_dynamodb_set_params();
   test_nr_lib_aws_sdk_php_kinesis_set_params_from_stream_arn();
   test_nr_lib_aws_sdk_php_kinesis_set_params_from_stream_name();

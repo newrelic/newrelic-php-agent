@@ -17,16 +17,157 @@
 #include "lib_aws_sdk_php.h"
 
 #define PHP_PACKAGE_NAME "aws/aws-sdk-php"
-#define AWS_LAMBDA_ARN_REGEX                                      \
-  "(arn:(aws[a-zA-Z-]*)?:lambda:)?"                               \
-  "((?<region>[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}):)?" \
-  "((?<accountId>\\d{12}):)?"                                     \
-  "(function:)?"                                                  \
-  "(?<functionName>[a-zA-Z0-9-\\.]+)"                             \
+/*
+ * The partition and region groups accept every partition's regions, see
+ * nr_aws_partitions below. The eusc-de region has a four letter prefix.
+ */
+#define AWS_LAMBDA_ARN_REGEX                                                \
+  "(arn:(?<partition>aws[a-zA-Z-]*)?:lambda:)?"                             \
+  "((?<region>(eusc-de|[a-z]{2}((-gov)|(-iso([a-z]?)))?)-[a-z]+-\\d{1}):)?" \
+  "((?<accountId>\\d{12}):)?"                                               \
+  "(function:)?"                                                            \
+  "(?<functionName>[a-zA-Z0-9-\\.]+)"                                       \
   "(:(?<qualifier>\\$LATEST|[a-zA-Z0-9-]+))?"
 
 #if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP8.1+ */
 /* Service instrumentation only supported above PHP 8.1+*/
+
+/*
+ * The AWS partitions. A region belongs to the partition whose prefix it starts
+ * with. "aws" is the default and must stay last: it has no prefix and takes
+ * every region that matches none of the others.
+ *
+ * Sources: the partitions of aws-sdk-php 3.415.0 (src/data/endpoints.json) and
+ * botocore (botocore/data/partitions.json), read on 2026-12-16. The AWS IAM
+ * documentation lists only aws, aws-cn and aws-us-gov; the SDKs also list the
+ * isolated and sovereign partitions. When AWS adds a partition, add a row
+ * here. The dns_suffix and dual_stack_suffix columns are the host suffixes of
+ * the partition's service endpoints, see nr_aws_sqs_host_suffix_len.
+ *
+ * Each prefix ends in a hyphen, so that "us-iso-" does not match "us-isob-".
+ */
+static const nr_aws_partition_t nr_aws_partitions[] = {
+    {.name = "aws-cn",
+     .region_prefix = "cn-",
+     .dns_suffix = "amazonaws.com.cn",
+     .dual_stack_suffix = "api.amazonwebservices.com.cn"},
+    {.name = "aws-us-gov",
+     .region_prefix = "us-gov-",
+     .dns_suffix = "amazonaws.com",
+     .dual_stack_suffix = "api.aws"},
+    {.name = "aws-iso-b",
+     .region_prefix = "us-isob-",
+     .dns_suffix = "sc2s.sgov.gov",
+     .dual_stack_suffix = "api.aws.scloud"},
+    {.name = "aws-iso-e",
+     .region_prefix = "eu-isoe-",
+     .dns_suffix = "cloud.adc-e.uk",
+     .dual_stack_suffix = "api.cloud-aws.adc-e.uk"},
+    {.name = "aws-iso-f",
+     .region_prefix = "us-isof-",
+     .dns_suffix = "csp.hci.ic.gov",
+     .dual_stack_suffix = "api.aws.hci.ic.gov"},
+    {.name = "aws-iso",
+     .region_prefix = "us-iso-",
+     .dns_suffix = "c2s.ic.gov",
+     .dual_stack_suffix = "api.aws.ic.gov"},
+    {.name = "aws-eusc",
+     .region_prefix = "eusc-",
+     .dns_suffix = "amazonaws.eu",
+     .dual_stack_suffix = "api.amazonwebservices.eu"},
+    {.name = "aws",
+     .region_prefix = NULL,
+     .dns_suffix = "amazonaws.com",
+     .dual_stack_suffix = "api.aws"},
+};
+#define NR_AWS_PARTITION_COUNT \
+  (sizeof(nr_aws_partitions) / sizeof(nr_aws_partitions[0]))
+
+const nr_aws_partition_t* nr_aws_partition_for_region(const char* region) {
+  size_t i;
+  const nr_aws_partition_t* default_partition
+      = &nr_aws_partitions[NR_AWS_PARTITION_COUNT - 1];
+
+  if (nr_strempty(region)) {
+    return default_partition;
+  }
+
+  for (i = 0; i < NR_AWS_PARTITION_COUNT; i++) {
+    const char* prefix = nr_aws_partitions[i].region_prefix;
+
+    if (NULL != prefix && 0 == nr_strncmp(region, prefix, nr_strlen(prefix))) {
+      return &nr_aws_partitions[i];
+    }
+  }
+
+  return default_partition;
+}
+
+const nr_aws_partition_t* nr_aws_partition_by_name(const char* name) {
+  size_t i;
+
+  if (nr_strempty(name)) {
+    return NULL;
+  }
+
+  for (i = 0; i < NR_AWS_PARTITION_COUNT; i++) {
+    if (0 == nr_strcmp(name, nr_aws_partitions[i].name)) {
+      return &nr_aws_partitions[i];
+    }
+  }
+
+  return NULL;
+}
+
+char* nr_aws_arn_build(const nr_aws_partition_t* partition,
+                       const char* service,
+                       const char* region,
+                       const char* account_id,
+                       const char* resource) {
+  if (nr_strempty(service) || nr_strempty(region) || nr_strempty(account_id)
+      || nr_strempty(resource)) {
+    return NULL;
+  }
+
+  if (NULL == partition) {
+    partition = nr_aws_partition_for_region(region);
+  }
+
+  return nr_formatf("arn:%s:%s:%s:%s:%s", partition->name, service, region,
+                    account_id, resource);
+}
+
+/*
+ * Purpose : Check the end of the host of an SQS queue URL.
+ *
+ * Params  : 1. host, the part of the URL that follows the region and its dot,
+ *              e.g. "amazonaws.com/123456789012/my_queue"
+ *
+ * Returns : The length of the known DNS suffix of any partition at the start
+ *           of host, including the slash that must follow it; 0 if host does
+ *           not start with one. A host of another domain is not an AWS queue
+ *           URL. The suffix is not matched to the partition of the region.
+ */
+static size_t nr_aws_sqs_host_suffix_len(const char* host) {
+  size_t i;
+
+  for (i = 0; i < NR_AWS_PARTITION_COUNT; i++) {
+    const char* suffixes[] = {nr_aws_partitions[i].dns_suffix,
+                              nr_aws_partitions[i].dual_stack_suffix};
+    size_t j;
+
+    for (j = 0; j < sizeof(suffixes) / sizeof(suffixes[0]); j++) {
+      size_t len = (size_t)nr_strlen(suffixes[j]);
+
+      /* The slash keeps "amazonaws.com" from matching "amazonaws.com.cn". */
+      if (0 == nr_strncmp(host, suffixes[j], (int)len) && '/' == host[len]) {
+        return len + 1;
+      }
+    }
+  }
+
+  return 0;
+}
 
 /*
  * Note: For Kinesis data streams, see the following for information regarding
@@ -275,9 +416,12 @@ void nr_lib_aws_sdk_php_kinesis_set_params_from_stream_name(
   }
   if (NULL != region && NULL != account_id
       && NULL != message_params->destination_name) {
+    char* resource = nr_formatf("stream/%s", stream_name);
+
     /* NOTE: caller is responsible for freeing cloud_resource_id */
-    cloud_resource_id = nr_formatf("arn:aws:kinesis:%s:%s:stream/%s", region,
-                                   account_id, stream_name);
+    cloud_resource_id
+        = nr_aws_arn_build(NULL, "kinesis", region, account_id, resource);
+    nr_free(resource);
   }
 
   if (NULL == cloud_resource_id) {
@@ -433,6 +577,8 @@ void nr_lib_aws_sdk_php_sqs_parse_queueurl(
   char* queue_name = NULL;
   char* account_id = NULL;
   char* queueurl_pointer = NULL;
+  size_t prefix_len = 0;
+  size_t suffix_len = 0;
 
   if (NULL == sqs_queueurl || NULL == message_params || NULL == cloud_attrs) {
     return;
@@ -446,6 +592,10 @@ void nr_lib_aws_sdk_php_sqs_parse_queueurl(
    * where REGION_NAME, ACCOUNT_ID_NAME, and SQS_QUEUE_NAME are the acutal
    * values such as: queueUrl =
    * 'https://sqs.us-east-2.amazonaws.com/123456789012/my_amazing_queue'
+   * The host of a FIPS endpoint starts with 'sqs-fips.' instead of 'sqs.', and
+   * the DNS suffix after the region is any known suffix of any partition, e.g.
+   * 'amazonaws.com.cn' in China, see nr_aws_partitions. It is not checked
+   * against the region.
    * If we are unable to match any part of this, the whole decode is suspect and
    * all values are discarded.
    *
@@ -460,18 +610,24 @@ void nr_lib_aws_sdk_php_sqs_parse_queueurl(
    * region.
    */
   if (0
-      != strncmp(queueurl_pointer, AWS_QUEUEURL_PREFIX,
+      == strncmp(queueurl_pointer, AWS_QUEUEURL_PREFIX,
                  AWS_QUEUEURL_PREFIX_LEN)) {
+    prefix_len = AWS_QUEUEURL_PREFIX_LEN;
+  } else if (0
+             == strncmp(queueurl_pointer, AWS_QUEUEURL_FIPS_PREFIX,
+                        AWS_QUEUEURL_FIPS_PREFIX_LEN)) {
+    prefix_len = AWS_QUEUEURL_FIPS_PREFIX_LEN;
+  } else {
     /* Malformed queueurl, we can't decode this. */
     return;
   }
 
   /*
-   * Find the start of the region.  It follows the 12 chars of 'https://sqs.'
-   * and continues until the next '.' It is safe to move the pointer along at
-   * this point since we just verified the prefix exists.
+   * Find the start of the region.  It follows the chars of 'https://sqs.' (or
+   * 'https://sqs-fips.') and continues until the next '.' It is safe to move
+   * the pointer along at this point since we just verified the prefix exists.
    */
-  queueurl_pointer += AWS_QUEUEURL_PREFIX_LEN;
+  queueurl_pointer += prefix_len;
   if (nr_strempty(queueurl_pointer)) {
     /* Malformed queueurl, we can't decode this. */
     return;
@@ -499,9 +655,8 @@ void nr_lib_aws_sdk_php_sqs_parse_queueurl(
   }
 
   /* Move past the next pattern to find the start of the account id. */
-  if (0
-      != strncmp(queueurl_pointer, AWS_QUEUEURL_AWS_POSTFIX,
-                 AWS_QUEUEURL_AWS_POSTFIX_LEN)) {
+  suffix_len = nr_aws_sqs_host_suffix_len(queueurl_pointer);
+  if (0 == suffix_len) {
     /* Malformed queueurl, we can't decode this. */
     return;
   }
@@ -511,7 +666,7 @@ void nr_lib_aws_sdk_php_sqs_parse_queueurl(
    * pointer beyond that point should be safe and give us either more string or
    * the end of the string.
    */
-  queueurl_pointer += AWS_QUEUEURL_AWS_POSTFIX_LEN;
+  queueurl_pointer += suffix_len;
   if (nr_strempty(queueurl_pointer)) {
     /* Malformed queueurl, we can't decode this. */
     return;
@@ -667,6 +822,8 @@ void nr_aws_sdk_lambda_client_invoke_parse_args(
   zval* region_zval = NULL;
   char* qualifier = NULL;
   char* accountID = NULL;
+  char* partition_name = NULL;
+  const nr_aws_partition_t* partition = NULL;
   bool using_account_id_ini = false;
 
   /* verify arguments */
@@ -695,6 +852,7 @@ void nr_aws_sdk_lambda_client_invoke_parse_args(
   accountID = nr_regex_substrings_get_named(matches, "accountId");
   region = nr_regex_substrings_get_named(matches, "region");
   qualifier = nr_regex_substrings_get_named(matches, "qualifier");
+  partition_name = nr_regex_substrings_get_named(matches, "partition");
 
   /* supplement missing information with API calls */
   if (nr_strempty(function_name)) {
@@ -706,6 +864,7 @@ void nr_aws_sdk_lambda_client_invoke_parse_args(
     nr_free(accountID);
     nr_free(region);
     nr_free(qualifier);
+    nr_free(partition_name);
     nr_regex_substrings_destroy(&matches);
     return;
   }
@@ -733,20 +892,32 @@ void nr_aws_sdk_lambda_client_invoke_parse_args(
   }
 
   if (!nr_strempty(accountID) && !nr_strempty(region)) {
+    char* resource = NULL;
+
+    /*
+     * The partition of an ARN in the argument is used if it is a known one,
+     * otherwise it follows from the region.
+     */
+    partition = nr_aws_partition_by_name(partition_name);
+    if (NULL == partition) {
+      partition = nr_aws_partition_for_region(region);
+    }
+
     /* construct the ARN */
     if (!nr_strempty(qualifier)) {
-      arn = nr_formatf("arn:aws:lambda:%s:%s:function:%s:%s", region, accountID,
-                       function_name, qualifier);
+      resource = nr_formatf("function:%s:%s", function_name, qualifier);
     } else {
-      arn = nr_formatf("arn:aws:lambda:%s:%s:function:%s", region, accountID,
-                       function_name);
+      resource = nr_formatf("function:%s", function_name);
     }
+    arn = nr_aws_arn_build(partition, "lambda", region, accountID, resource);
+    nr_free(resource);
 
     /* Attach the ARN */
     cloud_attrs->cloud_resource_id = arn;
   }
 
   nr_regex_substrings_destroy(&matches);
+  nr_free(partition_name);
   nr_free(function_name);
   if (!using_account_id_ini) {
     nr_free(accountID);
@@ -862,10 +1033,12 @@ void nr_lib_aws_sdk_php_dynamodb_set_params(
 
   if (NULL != datastore_params->collection && NULL != account_id
       && NULL != cloud_attrs->cloud_region) {
+    char* resource = nr_formatf("table/%s", datastore_params->collection);
+
     /* Must be freed by caller */
-    cloud_attrs->cloud_resource_id = nr_formatf(
-        "arn:aws:dynamodb:%s:%s:table/%s", cloud_attrs->cloud_region,
-        account_id, datastore_params->collection);
+    cloud_attrs->cloud_resource_id = nr_aws_arn_build(
+        NULL, "dynamodb", cloud_attrs->cloud_region, account_id, resource);
+    nr_free(resource);
   }
 }
 
