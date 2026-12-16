@@ -7,6 +7,7 @@
 
 #include "php_agent.h"
 #include "php_environment.h"
+#include "php_globals.h"
 #include "util_text.h"
 
 tlib_parallel_info_t parallel_info
@@ -478,6 +479,43 @@ static void test_docker_v2(void) {
   tlib_pass_if_null("/dev/null returns NULL", detectedID);
 }
 
+static void test_appenv(TSRMLS_D) {
+  nrobj_t* appenv;
+  zval* expected;
+  const char* actual;
+
+  tlib_php_request_start();
+  appenv = NR_PHP_PROCESS_GLOBALS(appenv);
+
+  if (!nr_php_extension_loaded("openssl")) {
+    tlib_pass_if_null("OpenSSL version omitted without ext/openssl",
+                      nro_get_hash_string(appenv, "OpenSSL version", NULL));
+    tlib_php_request_end();
+    return;
+  }
+
+  expected = tlib_php_request_eval_expr(
+      "(function () {"
+      "  ob_start();"
+      "  phpinfo(INFO_MODULES);"
+      "  $info = ob_get_clean();"
+      "  $re = '/^(?:<tr><td class=\"e\">)?OpenSSL Library Version"
+      "(?: => | <\\/td><td class=\"v\">)(.+?) ?(?:<\\/td><\\/tr>)?$/m';"
+      "  return preg_match($re, $info, $m) ? $m[1] : null;"
+      "})()" TSRMLS_CC);
+  actual = nro_get_hash_string(appenv, "OpenSSL version", NULL);
+
+  tlib_pass_if_true("OpenSSL Library Version",
+                    nr_php_is_zval_non_empty_string(expected), "expected=%p",
+                    expected);
+  if (nr_php_is_zval_non_empty_string(expected)) {
+    tlib_pass_if_str_equal("OpenSSL version", Z_STRVAL_P(expected), actual);
+  }
+
+  nr_php_zval_free(&expected);
+  tlib_php_request_end();
+}
+
 void test_main(void* p NRUNUSED) {
   tlib_php_engine_create("");
 
@@ -486,6 +524,8 @@ void test_main(void* p NRUNUSED) {
   test_nr_php_process_environment_variables_to_nrobj();
 
   test_nr_php_process_environment_variables_to_string();
+
+  test_appenv(TSRMLS_C);
 
   tlib_php_engine_destroy();
 
