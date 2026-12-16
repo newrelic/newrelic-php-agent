@@ -122,8 +122,6 @@ Hello world!
 require_once(realpath(dirname(__FILE__)) . '/../../../include/tap.php');
 require_once(realpath(dirname(__FILE__)) . '/../../../include/config.php');
 
-$url = "http://" . $EXTERNAL_HOST;
-
 $ch1 = curl_init();
 curl_setopt($ch1, CURLOPT_URL, $EXTERNAL_HOST);
 curl_setopt($ch1, CURLOPT_RETURNTRANSFER, 1);
