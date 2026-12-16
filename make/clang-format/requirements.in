@@ -1,6 +1,6 @@
-# The only PyPI dependency of the clang-format-check job in .github/workflows/test-agent.yml.
+# The only PyPI dependency of the scripts in this directory.
 # Regenerate requirements.txt, which carries the hashes, after changing this file (run from the repository root):
 #   pip-compile --generate-hashes --strip-extras \
-#     --output-file=.github/clang-format/requirements.txt .github/clang-format/requirements.in
+#     --output-file=make/clang-format/requirements.txt make/clang-format/requirements.in
 # This file is also the source of truth for the clang-format version contributors use: STYLEGUIDE.md points here.
 clang-format==23.1.5

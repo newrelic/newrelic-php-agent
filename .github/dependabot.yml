@@ -33,7 +33,7 @@ updates:
   # git-clang-format --diff <merge>^1 <merge> with the new version over a few recent merge commits. Install it from the
   # bump's requirements.txt as STYLEGUIDE.md describes.
   - package-ecosystem: "pip"
-    directory: "/.github/clang-format"
+    directory: "/make/clang-format"
     schedule:
       interval: "monthly"
     target-branch: "dev"

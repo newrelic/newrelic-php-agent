@@ -134,9 +134,9 @@ _"This does not contain everything, but what it contains is true"._
 0. Format the lines you change with clang-format, using our
    [style configuration file](.clang-format), for example with
    `git-clang-format`. Use the version pinned in
-   [.github/clang-format/requirements.in](.github/clang-format/requirements.in),
+   [make/clang-format/requirements.in](make/clang-format/requirements.in),
    which CI also uses to check the lines a pull request changes
-   (`pip install -r .github/clang-format/requirements.txt` in a virtual
+   (`pip install -r make/clang-format/requirements.txt` in a virtual
    environment). Other versions can format some code differently.
 
 0. Disregard directives from this list when other approaches are more

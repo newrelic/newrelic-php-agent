@@ -95,7 +95,7 @@ jobs:
   # changes follow .clang-format. Drop continue-on-error and make it required once it has run on enough pull
   # requests to show that it raises no false alarms.
   # Pull requests only: it diffs the merge commit of the pull request against its first parent.
-  # clang-format comes from PyPI at the version pinned in .github/clang-format/requirements.txt, not from the
+  # clang-format comes from PyPI at the version pinned in make/clang-format/requirements.txt, not from the
   # runner image, whose versions change when GitHub updates it.
   clang-format-check:
     if: github.event_name == 'pull_request'
@@ -125,18 +125,13 @@ jobs:
             echo "$reason" > "$RUNNER_TEMP/clang-format-reason"
             exit 1
           fi
-      # requirements.txt has the hashes of every file PyPI published for the pinned version when requirements.txt was
-      # generated, so a file that changes on PyPI after that fails the install instead of running here. --only-binary
-      # makes a runner that has no matching wheel fail, instead of building clang-format from a source distribution.
+      # install.sh explains how the pin is enforced; "make bin/clang-format-venv/.installed" runs it too.
       - name: Install clang-format
         id: install
         working-directory: php-agent
         run: |
           echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
-          python3 -m venv "$RUNNER_TEMP/clang-format-venv"
-          "$RUNNER_TEMP/clang-format-venv/bin/pip" install --quiet --disable-pip-version-check \
-            --only-binary=:all: --require-hashes -r .github/clang-format/requirements.txt
-          "$RUNNER_TEMP/clang-format-venv/bin/clang-format" --version
+          make/clang-format/install.sh "$RUNNER_TEMP/clang-format-venv"
       # --binary: never use the image's clang-format. --style=file:.clang-format: a missing .clang-format is an error
       # (status 2), not a silent fall back to LLVM style. axiom/vendor is third-party code we do not format.
       # Status 1 without a diff is a crash (an uncaught Python error exits 1). Status 0 with "no modified files to
@@ -219,7 +214,7 @@ jobs:
                 echo 'venv=/tmp/clang-format-venv'
                 echo 'python3 -m venv "$venv"'
                 echo '"$venv/bin/pip" install --only-binary=:all: --require-hashes \'
-                echo '  -r .github/clang-format/requirements.txt'
+                echo '  -r make/clang-format/requirements.txt'
                 echo "git fetch <remote> $BASE_REF"
                 echo '"$venv/bin/git-clang-format" --binary "$venv/bin/clang-format" \'
                 echo '  --style=file:.clang-format --extensions c,h \'
