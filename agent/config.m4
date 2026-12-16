@@ -43,6 +43,13 @@ PHP_ARG_WITH(pcre-static,,
 if test "$PHP_NEWRELIC" = "yes"; then
   AC_DEFINE(HAVE_NEWRELIC, 1, [Whether you have New Relic])
 
+  dnl ZTS is only supported on PHP 8.3+; php_newrelic.h's compile guard says why.
+  if test "$PHP_THREAD_SAFETY" = "yes"; then
+    php_version=`$PHP_CONFIG --version 2>/dev/null`
+    AS_VERSION_COMPARE([$php_version], [8.3],
+      [AC_MSG_ERROR([ZTS (thread-safe) PHP requires PHP 8.3 or newer (found $php_version)])])
+  fi
+
   LT_AC_PROG_SED
 
   NEWRELIC_CFLAGS="${NEWRELIC_CFLAGS} -std=gnu99"
@@ -214,7 +221,8 @@ if test "$PHP_NEWRELIC" = "yes"; then
   php_call.c php_curl.c php_curl_md.c php_datastore.c php_environment.c \
   php_error.c php_execute.c php_explain.c php_explain_mysqli.c \
   php_explain_pdo_mysql.c php_extension.c php_fibers.c php_file_get_contents.c \
-  php_globals.c php_hash.c php_header.c php_httprequest_send.c \
+  php_frankenphp.c php_frankenphp_gate.c php_globals.c php_hash.c php_header.c \
+  php_httprequest_send.c \
   php_internal_instrument.c php_memcached.c php_minit.c php_mshutdown.c php_mysql.c \
   php_mysqli.c php_newrelic.c php_nrini.c php_objtable.c php_observer.c php_oci.c php_output.c \
   php_pdo.c \

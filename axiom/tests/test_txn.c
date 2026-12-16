@@ -32,6 +32,7 @@
 #include "util_metrics.h"
 #include "util_metrics_private.h"
 #include "util_random.h"
+#include "util_syscalls.h"
 #include "util_strings.h"
 #include "util_text.h"
 #include "util_url.h"
@@ -1707,8 +1708,15 @@ static void test_begin(void) {
   opts->span_queue_batch_timeout = 1 * NR_TIME_DIVISOR;
   opts->distributed_tracing_pad_trace_id = false;
 
-  app->rnd = nr_random_create();
-  nr_random_seed(app->rnd, 345345);
+  app->rnd_map = nr_hashmap_create((nr_hashmap_dtor_func_t)nr_app_rnd_dtor);
+  {
+    int self = nr_gettid();
+    nr_random_t* rnd = nr_random_create();
+    nr_random_seed(rnd, 345345);
+    nr_hashmap_index_set(app->rnd_map, (uint64_t)self, rnd);
+  }
+  app->composer_map
+      = nr_hashmap_create((nr_hashmap_dtor_func_t)nr_app_composer_entry_dtor);
   app->info.high_security = 0;
   app->connect_reply = nro_new_hash();
   app->security_policies = nro_new_hash();
@@ -1727,9 +1735,11 @@ static void test_begin(void) {
   app->info.host_display_name = nr_strdup("foo_host");
   app->info.security_policies_token = nr_strdup("");
 
-  nr_memset(&app->harvest, 0, sizeof(nr_app_harvest_t));
-  app->harvest.frequency = 60;
-  app->harvest.target_transactions_per_cycle = 10;
+  nr_memset(&app->adaptive_sampling_config, 0, sizeof(nr_app_harvest_config_t));
+  app->adaptive_sampling_config.frequency = 60;
+  app->adaptive_sampling_config.target_transactions_per_cycle = 10;
+  app->harvest_map
+      = nr_hashmap_create((nr_hashmap_dtor_func_t)nr_app_harvest_stats_dtor);
   app->limits = default_app_limits();
 
   /*
@@ -1757,6 +1767,16 @@ static void test_begin(void) {
 
   rv = nr_txn_begin(app, opts, attribute_config, NULL);
   test_created_txn("options provided", rv, &correct);
+  tlib_pass_if_not_null("composer_info.entry populated by nr_txn_begin",
+                        rv->composer_info.entry);
+  tlib_pass_if_true(
+      "composer_info.entry points at this thread's composer_map entry",
+      rv->composer_info.entry
+          == nr_app_get_or_create_thread_composer_entry(app,
+                                                        (uint64_t)nr_gettid()),
+      "entry=%p", (void*)rv->composer_info.entry);
+  tlib_pass_if_uint64_t_equal("composer_pull_epoch starts at 0", 0,
+                              rv->composer_info.composer_pull_epoch);
   json = nr_attributes_debug_json(rv->attributes);
   tlib_pass_if_str_equal("display host attribute created", json,
                          "{\"user\":[],\"agent\":["
@@ -1924,8 +1944,10 @@ static void test_begin(void) {
   nr_free(app->info.security_policies_token);
   nro_delete(app->connect_reply);
   nro_delete(app->security_policies);
+  nr_hashmap_destroy(&app->harvest_map);
+  nr_hashmap_destroy(&app->rnd_map);
+  nr_hashmap_destroy(&app->composer_map);
   nr_attribute_config_destroy(&attribute_config);
-  nr_random_destroy(&app->rnd);
 }
 
 static int metric_exists(nrmtable_t* metrics, const char* name) {
@@ -2132,8 +2154,13 @@ static void test_end(void) {
   nrtime_t duration;
   test_txn_state_t* p = (test_txn_state_t*)tlib_getspecific();
 
-  app->rnd = nr_random_create();
-  nr_random_seed(app->rnd, 345345);
+  app->rnd_map = nr_hashmap_create((nr_hashmap_dtor_func_t)nr_app_rnd_dtor);
+  {
+    int self = nr_gettid();
+    nr_random_t* rnd = nr_random_create();
+    nr_random_seed(rnd, 345345);
+    nr_hashmap_index_set(app->rnd_map, (uint64_t)self, rnd);
+  }
   app->info.high_security = 0;
   app->state = NR_APP_OK;
   nrt_mutex_init(&app->app_lock, 0);
@@ -2155,9 +2182,11 @@ static void test_end(void) {
   app->info.host_display_name = nr_strdup("foo_host");
   app->info.security_policies_token = nr_strdup("");
 
-  nr_memset(&app->harvest, 0, sizeof(nr_app_harvest_t));
-  app->harvest.frequency = 60;
-  app->harvest.target_transactions_per_cycle = 10;
+  nr_memset(&app->adaptive_sampling_config, 0, sizeof(nr_app_harvest_config_t));
+  app->adaptive_sampling_config.frequency = 60;
+  app->adaptive_sampling_config.target_transactions_per_cycle = 10;
+  app->harvest_map
+      = nr_hashmap_create((nr_hashmap_dtor_func_t)nr_app_harvest_stats_dtor);
 
   p->txns_app = app;
 
@@ -2302,9 +2331,10 @@ static void test_end(void) {
   tlib_pass_if_time_equal("duration is manually retimed", duration, 1000000);
   nr_txn_destroy(&txn);
 
-  nr_random_destroy(&app->rnd);
   nr_rules_destroy(&app->url_rules);
   nr_rules_destroy(&app->txn_rules);
+  nr_hashmap_destroy(&app->harvest_map);
+  nr_hashmap_destroy(&app->rnd_map);
   nrt_mutex_destroy(&app->app_lock);
   nro_delete(app->connect_reply);
   nro_delete(app->security_policies);
@@ -5138,12 +5168,17 @@ static void test_txn_trace_context_cross_agent_tests(void) {
   nrobj_t* array = 0;
   nrotype_t otype;
   int i;
+  int size;
   nrapp_t app = {
       .state = NR_APP_OK,
       .limits = default_app_limits(),
-      .rnd = nr_random_create(),
   };
-  int size;
+  app.rnd_map = nr_hashmap_create((nr_hashmap_dtor_func_t)nr_app_rnd_dtor);
+  {
+    int self = nr_gettid();
+    nr_random_t* rnd = nr_random_create();
+    nr_hashmap_index_set(app.rnd_map, (uint64_t)self, rnd);
+  }
 
   json = nr_read_file_contents(CROSS_AGENT_TESTS_DIR
                                "/distributed_tracing/trace_context.json",
@@ -5162,7 +5197,7 @@ static void test_txn_trace_context_cross_agent_tests(void) {
   nr_free(app.info.appname);
   nro_delete(app.connect_reply);
   nro_delete(array);
-  nr_random_destroy(&app.rnd);
+  nr_hashmap_destroy(&app.rnd_map);
   nr_free(json);
 }
 
@@ -7704,6 +7739,213 @@ static void test_get_current_context(void) {
   nr_txn_destroy(&txn);
 }
 
+static void test_get_current_segment_with_idx(void) {
+  nrapp_t app = {.state = NR_APP_OK};
+  nrtxnopt_t opts = {0};
+  nrtxn_t* txn;
+  nr_segment_t* seg_a;
+  nr_segment_t* seg_b;
+  int idx_a;
+  int idx_b;
+
+  /*
+   * Test : Bad parameters.
+   */
+  tlib_pass_if_null("A NULL txn has no current segment",
+                    nr_txn_get_current_segment_with_idx(NULL, 0));
+  tlib_pass_if_null("A NULL txn has no current segment on a context",
+                    nr_txn_get_current_segment_with_idx(NULL, 1));
+
+  txn = nr_txn_begin(&app, &opts, NULL, NULL);
+  tlib_pass_if_int_equal("A new transaction is in the main PHP context", 0,
+                         txn->current_php_context_idx);
+  idx_a = nr_string_add(txn->trace_strings, "context_a");
+  idx_b = nr_string_add(txn->trace_strings, "context_b");
+
+  /*
+   * Test : Index 0 is the main context.
+   */
+  tlib_pass_if_ptr_equal("Index 0 is the current segment of the main context",
+                         nr_txn_get_current_segment(txn, NULL),
+                         nr_txn_get_current_segment_with_idx(txn, 0));
+  tlib_pass_if_ptr_equal("The root is the current segment of the main context",
+                         txn->segment_root,
+                         nr_txn_get_current_segment_with_idx(txn, 0));
+
+  /*
+   * Test : A context without a stack has no current segment.
+   */
+  tlib_pass_if_null("A context that has no stack has no current segment",
+                    nr_txn_get_current_segment_with_idx(txn, idx_a));
+  tlib_pass_if_null("The same by string",
+                    nr_txn_get_current_segment(txn, "context_a"));
+
+  /*
+   * Test : Segments on two contexts, read back in turn.
+   */
+  seg_a = nr_segment_start(txn, txn->segment_root, "context_a");
+  seg_b = nr_segment_start(txn, txn->segment_root, "context_b");
+  tlib_pass_if_ptr_equal("Context a has its segment", seg_a,
+                         nr_txn_get_current_segment_with_idx(txn, idx_a));
+  tlib_pass_if_ptr_equal("Context b has its segment", seg_b,
+                         nr_txn_get_current_segment_with_idx(txn, idx_b));
+  tlib_pass_if_ptr_equal("Context a again", seg_a,
+                         nr_txn_get_current_segment_with_idx(txn, idx_a));
+  tlib_pass_if_ptr_equal("The same by string", seg_a,
+                         nr_txn_get_current_segment(txn, "context_a"));
+
+  /*
+   * Test : An index that is not in the string pool has no stack.
+   */
+  tlib_pass_if_null("An index that was never used has no current segment",
+                    nr_txn_get_current_segment_with_idx(txn, 9999));
+
+  nr_txn_destroy(&txn);
+}
+
+static nr_stack_t* new_context_stack(void) {
+  nr_stack_t* stack = nr_malloc(sizeof(nr_stack_t));
+
+  nr_stack_init(stack, NR_STACK_DEFAULT_CAPACITY);
+  return stack;
+}
+
+static void test_context_stack_cache(void) {
+  nrapp_t app = {.state = NR_APP_OK};
+  nrtxnopt_t opts = {0};
+  nrtxn_t* txn;
+  nr_stack_t* stack_a;
+  nr_stack_t* stack_b;
+  nr_stack_t* stack_c;
+  nr_stack_t* stack_d;
+  nr_stack_t* unused;
+  nr_hashmap_t* saved_stacks;
+
+  txn = nr_txn_begin(&app, &opts, NULL, NULL);
+
+  /*
+   * Test : Bad parameters. The stack stays with the caller.
+   */
+  unused = new_context_stack();
+  tlib_pass_if_status_failure("A NULL txn cannot take a stack",
+                              nr_txn_set_context_stack(NULL, 1, unused));
+  tlib_pass_if_status_failure("The main context has no stack in the hashmap",
+                              nr_txn_set_context_stack(txn, 0, unused));
+  tlib_pass_if_status_failure("A NULL stack is refused",
+                              nr_txn_set_context_stack(txn, 1, NULL));
+  tlib_pass_if_null("Nothing was cached by a refused stack", txn->cached_stack);
+  saved_stacks = txn->parent_stacks;
+  txn->parent_stacks = NULL;
+  tlib_pass_if_status_failure("A transaction without a hashmap of stacks",
+                              nr_txn_set_context_stack(txn, 1, unused));
+  tlib_pass_if_null("Nothing was cached without a hashmap", txn->cached_stack);
+  txn->parent_stacks = saved_stacks;
+  nr_stack_destroy_fields(unused);
+  nr_free(unused);
+
+  /*
+   * Test : A context without a stack is not cached.
+   */
+  tlib_pass_if_int_equal("A new transaction has no cached index", 0,
+                         txn->cached_stack_idx);
+  tlib_pass_if_null("A new transaction has no cached stack", txn->cached_stack);
+  tlib_pass_if_null("A context without a stack has none",
+                    nr_txn_get_context_stack(txn, 5));
+  tlib_pass_if_null("A lookup that finds nothing caches nothing",
+                    txn->cached_stack);
+
+  /*
+   * Test : A stack that is added is the one that is cached and found.
+   */
+  stack_a = new_context_stack();
+  stack_b = new_context_stack();
+  tlib_pass_if_status_success("A stack is added",
+                              nr_txn_set_context_stack(txn, 1, stack_a));
+  tlib_pass_if_ptr_equal("The added stack is cached", stack_a,
+                         txn->cached_stack);
+  tlib_pass_if_ptr_equal("The cached stack is found", stack_a,
+                         nr_txn_get_context_stack(txn, 1));
+
+  tlib_pass_if_status_success("A stack for another context is added",
+                              nr_txn_set_context_stack(txn, 2, stack_b));
+  tlib_pass_if_int_equal("The cache follows the stack added last", 2,
+                         txn->cached_stack_idx);
+  tlib_pass_if_ptr_equal("The stack of the first context is still found",
+                         stack_a, nr_txn_get_context_stack(txn, 1));
+  tlib_pass_if_int_equal("The cache follows the context looked up last", 1,
+                         txn->cached_stack_idx);
+  tlib_pass_if_ptr_equal("The stack of the other context is found as well",
+                         stack_b, nr_txn_get_context_stack(txn, 2));
+
+  /*
+   * Test : A stack that is replaced is never returned from the cache. The
+   *        hashmap frees the replaced stack, so a cache that still held it
+   *        would hand out a freed pointer.
+   */
+  tlib_pass_if_ptr_equal("The cache holds the stack that is replaced next",
+                         stack_b, txn->cached_stack);
+  stack_c = new_context_stack();
+  tlib_pass_if_status_success("The stack of the cached context is replaced",
+                              nr_txn_set_context_stack(txn, 2, stack_c));
+  tlib_pass_if_ptr_equal("The cache holds the new stack", stack_c,
+                         txn->cached_stack);
+  tlib_pass_if_ptr_equal("The new stack is found", stack_c,
+                         nr_txn_get_context_stack(txn, 2));
+
+  tlib_pass_if_ptr_equal("The cache is on context 1 again", stack_a,
+                         nr_txn_get_context_stack(txn, 1));
+  stack_d = new_context_stack();
+  tlib_pass_if_status_success("The stack of another context is replaced",
+                              nr_txn_set_context_stack(txn, 2, stack_d));
+  tlib_pass_if_ptr_equal("The cache does not keep the stack of context 1",
+                         stack_d, txn->cached_stack);
+  tlib_pass_if_ptr_equal("The replaced stack is found", stack_d,
+                         nr_txn_get_context_stack(txn, 2));
+  tlib_pass_if_ptr_equal("The stack that was not replaced is unchanged",
+                         stack_a, nr_txn_get_context_stack(txn, 1));
+
+  /*
+   * Test : A stack that is removed is never returned from the cache. The
+   *        hashmap frees the removed stack.
+   */
+  tlib_pass_if_status_failure("A NULL txn has no stack to remove",
+                              nr_txn_remove_context_stack(NULL, 1));
+  tlib_pass_if_status_failure("The main context has no stack to remove",
+                              nr_txn_remove_context_stack(txn, 0));
+  /*
+   * The checks below read txn->cached_stack, since a lookup would fill the
+   * cache again.
+   */
+  tlib_pass_if_ptr_equal("The cache is on the stack of context 1", stack_a,
+                         nr_txn_get_context_stack(txn, 1));
+  tlib_pass_if_status_failure("A context without a stack cannot be removed",
+                              nr_txn_remove_context_stack(txn, 7));
+  tlib_pass_if_ptr_equal("A refused removal keeps the cache", stack_a,
+                         txn->cached_stack);
+  tlib_pass_if_int_equal("A refused removal keeps the cached index", 1,
+                         txn->cached_stack_idx);
+
+  tlib_pass_if_status_success("A stack that is not cached is removed",
+                              nr_txn_remove_context_stack(txn, 2));
+  tlib_pass_if_ptr_equal("Removing another stack keeps the cache", stack_a,
+                         txn->cached_stack);
+  tlib_pass_if_int_equal("Removing another stack keeps the cached index", 1,
+                         txn->cached_stack_idx);
+  tlib_pass_if_null("The removed stack is not found",
+                    nr_hashmap_index_get(txn->parent_stacks, 2));
+
+  tlib_pass_if_status_success("The cached stack is removed",
+                              nr_txn_remove_context_stack(txn, 1));
+  tlib_pass_if_null("The cache does not hold the removed stack",
+                    txn->cached_stack);
+  tlib_pass_if_int_equal("The cached index is cleared", 0,
+                         txn->cached_stack_idx);
+  tlib_pass_if_null("The removed stack is not found",
+                    nr_txn_get_context_stack(txn, 1));
+
+  nr_txn_destroy(&txn);
+}
+
 static void test_current_async_context_tracking(void) {
   nrapp_t app = {.state = NR_APP_OK};
   nrtxnopt_t opts = {0};
@@ -7771,6 +8013,7 @@ static void test_force_current_segment(void) {
   nr_segment_t* segment_2;
   nr_segment_t segment_stacked = {0};
   nr_segment_t* segment_async;
+  int async_idx;
 
   /*
    * Setup and start txn.
@@ -7791,6 +8034,7 @@ static void test_force_current_segment(void) {
   tlib_pass_if_ptr_equal(
       "segment_async is the current segment on async context", segment_async,
       nr_txn_get_current_segment(txn, "async"));
+  async_idx = nr_string_find(txn->trace_strings, "async");
 
   /*
    * Forcing a current segment must change the current segment on the
@@ -7805,6 +8049,12 @@ static void test_force_current_segment(void) {
   tlib_pass_if_ptr_equal(
       "segment_async is the current segment on async context", segment_async,
       nr_txn_get_current_segment(txn, "async"));
+  tlib_pass_if_ptr_equal(
+      "segment_stacked is the current segment on the main context by index",
+      &segment_stacked, nr_txn_get_current_segment_with_idx(txn, 0));
+  tlib_pass_if_ptr_equal(
+      "segment_async is the current segment on the async context by index",
+      segment_async, nr_txn_get_current_segment_with_idx(txn, async_idx));
 
   /*
    * Creating a segment on the default context parents this segment with
@@ -7831,6 +8081,9 @@ static void test_force_current_segment(void) {
   tlib_pass_if_ptr_equal(
       "segment_async is the current segment on async context", segment_async,
       nr_txn_get_current_segment(txn, "async"));
+  tlib_pass_if_ptr_equal(
+      "segment_1 is the current segment on the main context by index",
+      segment_1, nr_txn_get_current_segment_with_idx(txn, 0));
 
   nr_segment_children_deinit(&segment_stacked.children);
   nr_txn_destroy(&txn);
@@ -8106,6 +8359,107 @@ static void test_finalize_parent_stacks(void) {
                     segment_async_2->stop_time);
   tlib_pass_if_true("root segment not ended", txn->segment_root->stop_time == 0,
                     "stop_time=" NR_TIME_FMT, txn->segment_root->stop_time);
+
+  nr_txn_destroy(&txn);
+}
+
+static void test_set_open_segments_stop_time(void) {
+  nrapp_t app;
+  nrtxnopt_t opts;
+  nr_segment_t* segment_default_1;
+  nr_segment_t* segment_default_2;
+  nr_segment_t* segment_stopped;
+  nr_segment_t* segment_async;
+  nr_segment_t* segment_late;
+  nrtime_t root_stop_time;
+  nrtxn_t* txn;
+  nr_stack_t* async_stack;
+  size_t default_stack_size;
+  size_t async_stack_size;
+  const nrtime_t stop_time = 5 * NR_TIME_DIVISOR;
+
+  /*
+   * Don't crash on a NULL txn
+   */
+  nr_txn_set_open_segments_stop_time(NULL, stop_time);
+
+  nr_memset(&app, 0, sizeof(app));
+  nr_memset(&opts, 0, sizeof(opts));
+  app.state = NR_APP_OK;
+  txn = nr_txn_begin(&app, &opts, NULL, NULL);
+
+  /*
+   * Move the transaction's start 10 seconds back, so that now is well after
+   * the stop time, and give the segments start times around it: two on the
+   * default parent stack and one on an async context's stack start before
+   * it, and one starts after it. One more on the default parent stack is
+   * still on it, but already has a stop time of its own, before the given
+   * one.
+   */
+  txn->abs_start_time -= 10 * NR_TIME_DIVISOR;
+  segment_default_1 = nr_segment_start(txn, NULL, NULL);
+  segment_default_2 = nr_segment_start(txn, NULL, NULL);
+  segment_stopped = nr_segment_start(txn, NULL, NULL);
+  segment_late = nr_segment_start(txn, NULL, NULL);
+  segment_async = nr_segment_start(txn, NULL, "async");
+  segment_default_1->start_time = 1 * NR_TIME_DIVISOR;
+  segment_default_2->start_time = 2 * NR_TIME_DIVISOR;
+  segment_stopped->start_time = 2 * NR_TIME_DIVISOR;
+  segment_stopped->stop_time = 4 * NR_TIME_DIVISOR;
+  segment_async->start_time = 3 * NR_TIME_DIVISOR;
+  segment_late->start_time = 6 * NR_TIME_DIVISOR;
+  root_stop_time = txn->segment_root->stop_time;
+
+  /*
+   * The default parent stack holds the root and the four segments on it, and
+   * the async context's stack its one segment.
+   */
+  async_stack = (nr_stack_t*)nr_hashmap_index_get(
+      txn->parent_stacks, (uint64_t)segment_async->async_context);
+  default_stack_size = nr_vector_size(&txn->default_parent_stack);
+  async_stack_size = nr_vector_size(async_stack);
+  tlib_pass_if_size_t_equal("default parent stack before", 5,
+                            default_stack_size);
+  tlib_pass_if_size_t_equal("async parent stack before", 1, async_stack_size);
+
+  nr_txn_set_open_segments_stop_time(txn, stop_time);
+
+  tlib_pass_if_size_t_equal("default parent stack not popped",
+                            default_stack_size,
+                            nr_vector_size(&txn->default_parent_stack));
+  tlib_pass_if_size_t_equal("async parent stack not popped", async_stack_size,
+                            nr_vector_size(async_stack));
+
+  tlib_pass_if_time_equal("first segment in the default parent stack",
+                          stop_time, segment_default_1->stop_time);
+  tlib_pass_if_time_equal("second segment in the default parent stack",
+                          stop_time, segment_default_2->stop_time);
+  tlib_pass_if_time_equal("segment already stopped keeps its stop time",
+                          4 * NR_TIME_DIVISOR, segment_stopped->stop_time);
+  tlib_pass_if_time_equal("segment in the async parent stack", stop_time,
+                          segment_async->stop_time);
+  tlib_pass_if_time_equal("segment that starts after the stop time", 0,
+                          segment_late->stop_time);
+  tlib_pass_if_time_equal("root segment unchanged", root_stop_time,
+                          txn->segment_root->stop_time);
+
+  /*
+   * Ending the segments keeps the stop time they have. The one that starts
+   * after it is ended now.
+   */
+  nr_txn_finalize_parent_stacks(txn);
+
+  tlib_pass_if_time_equal("first segment in the default parent stack, ended",
+                          stop_time, segment_default_1->stop_time);
+  tlib_pass_if_time_equal("second segment in the default parent stack, ended",
+                          stop_time, segment_default_2->stop_time);
+  tlib_pass_if_time_equal("segment already stopped, ended", 4 * NR_TIME_DIVISOR,
+                          segment_stopped->stop_time);
+  tlib_pass_if_time_equal("segment in the async parent stack, ended", stop_time,
+                          segment_async->stop_time);
+  tlib_pass_if_true("segment that starts after the stop time, ended now",
+                    segment_late->stop_time > segment_late->start_time,
+                    "stop_time=" NR_TIME_FMT, segment_late->stop_time);
 
   nr_txn_destroy(&txn);
 }
@@ -9171,15 +9525,21 @@ static void test_nr_txn_add_php_package(void) {
       "same package name, different version, add returns same pointer", p1, p2);
   nr_txn_destroy(&txn);
 
-  txn = new_txn(0);
-  // simulate composer api was successfully used
-  txn->composer_info.api_status = NR_COMPOSER_API_STATUS_PACKAGES_COLLECTED;
-  p1 = nr_txn_add_php_package(txn, package_name1, package_version1);
-  tlib_pass_if_null(
-      "legacy package information not added to transaction after composer api "
-      "was called successfully",
-      p1);
-  nr_txn_destroy(&txn);
+  {
+    nr_composer_thread_entry_t composer_entry = {0};
+    composer_entry.status = NR_COMPOSER_API_STATUS_PACKAGES_COLLECTED;
+    txn = new_txn(0);
+    // simulate composer api was successfully used. new_txn()'s test app has
+    // composer_map == NULL, so txn->composer_info.entry is NULL after
+    // begin — point it at a local variable instead of relying on the map.
+    txn->composer_info.entry = &composer_entry;
+    p1 = nr_txn_add_php_package(txn, package_name1, package_version1);
+    tlib_pass_if_null(
+        "legacy package information not added to transaction after composer api "
+        "was called successfully",
+        p1);
+    nr_txn_destroy(&txn);
+  }
 }
 
 static void test_nr_txn_add_php_package_from_source(void) {
@@ -9246,28 +9606,274 @@ static void test_nr_txn_add_php_package_from_source(void) {
 
   nr_txn_destroy(&txn);
 
-  txn = new_txn(0);
-  // simulate composer api was successfully used
-  txn->composer_info.api_status = NR_COMPOSER_API_STATUS_PACKAGES_COLLECTED;
-  p1 = nr_txn_add_php_package_from_source(txn, package_name1, package_version1,
-                                          NR_PHP_PACKAGE_SOURCE_LEGACY);
-  tlib_pass_if_null(
-      "legacy package information not added to transaction after composer api "
-      "was called successfully",
-      p1);
-  p1 = nr_txn_add_php_package_from_source(txn, package_name1, package_version1,
-                                          NR_PHP_PACKAGE_SOURCE_SUGGESTION);
-  tlib_pass_if_not_null(
-      "suggestion package information added to transaction even after composer "
-      "api was called successfully",
-      p1);
-  p1 = nr_txn_add_php_package_from_source(txn, package_name1, package_version1,
-                                          NR_PHP_PACKAGE_SOURCE_COMPOSER);
-  tlib_pass_if_not_null(
-      "composer package information added to transaction even after composer "
-      "api was called successfully",
-      p1);
+  {
+    nr_composer_thread_entry_t composer_entry = {0};
+    composer_entry.status = NR_COMPOSER_API_STATUS_PACKAGES_COLLECTED;
+    txn = new_txn(0);
+    // simulate composer api was successfully used. new_txn()'s test app has
+    // composer_map == NULL, so txn->composer_info.entry is NULL after
+    // begin — point it at a local variable instead of relying on the map.
+    txn->composer_info.entry = &composer_entry;
+    p1 = nr_txn_add_php_package_from_source(txn, package_name1, package_version1,
+                                            NR_PHP_PACKAGE_SOURCE_LEGACY);
+    tlib_pass_if_null(
+        "legacy package information not added to transaction after composer api "
+        "was called successfully",
+        p1);
+    p1 = nr_txn_add_php_package_from_source(txn, package_name1, package_version1,
+                                            NR_PHP_PACKAGE_SOURCE_SUGGESTION);
+    tlib_pass_if_not_null(
+        "suggestion package information added to transaction even after composer "
+        "api was called successfully",
+        p1);
+    p1 = nr_txn_add_php_package_from_source(txn, package_name1, package_version1,
+                                            NR_PHP_PACKAGE_SOURCE_COMPOSER);
+    tlib_pass_if_not_null(
+        "composer package information added to transaction even after composer "
+        "api was called successfully",
+        p1);
+    nr_txn_destroy(&txn);
+  }
+}
+
+static nrtxn_t* build_txn_with_composer_entry(
+    nr_composer_thread_entry_t* entry) {
+  nrtxn_t* txn = (nrtxn_t*)nr_zalloc(sizeof(nrtxn_t));
+  txn->php_packages = nr_php_packages_create();
+  txn->composer_info.entry = entry;
+  return txn;
+}
+
+static void test_txn_pull_composer_packages(void) {
+  nr_composer_thread_entry_t entry = {0};
+  nrtxn_t* txn;
+  nr_php_package_t* p;
+
+  /*
+   * NULL parameters: ensure it does not crash
+   */
+  nr_txn_pull_composer_packages(NULL);
+  txn = build_txn_with_composer_entry(NULL);
+  nr_txn_pull_composer_packages(txn);
   nr_txn_destroy(&txn);
+
+  /* Nothing new: epoch == last_sent_epoch, nothing pulled */
+  entry.epoch = 1;
+  entry.last_sent_epoch = 1;
+  entry.packages = nr_php_packages_create();
+  txn = build_txn_with_composer_entry(&entry);
+
+  nr_txn_pull_composer_packages(txn);
+  tlib_pass_if_uint64_t_equal("no-op: pull epoch stays 0", 0,
+                              txn->composer_info.composer_pull_epoch);
+  tlib_pass_if_null("no-op: nothing merged",
+                    nr_php_packages_get_package(txn->php_packages, "foo/bar"));
+
+  nr_txn_destroy(&txn);
+
+  /* Something new: epoch != last_sent_epoch, gets pulled */
+  entry.epoch = 2;
+  entry.last_sent_epoch = 1;
+  nr_php_packages_add_package(
+      entry.packages, nr_php_package_create_with_source(
+                          "foo/bar", "1.2.3", NR_PHP_PACKAGE_SOURCE_COMPOSER));
+  txn = build_txn_with_composer_entry(&entry);
+
+  nr_txn_pull_composer_packages(txn);
+  tlib_pass_if_uint64_t_equal("pull epoch now matches entry epoch", 2,
+                              txn->composer_info.composer_pull_epoch);
+  p = nr_php_packages_get_package(txn->php_packages, "foo/bar");
+  tlib_pass_if_not_null("package merged into txn", p);
+  if (p) {
+    tlib_pass_if_str_equal("version correct", "1.2.3", p->package_version);
+    tlib_pass_if_true("pulled package sourced as composer",
+                      NR_PHP_PACKAGE_SOURCE_COMPOSER == p->source_priority,
+                      "source_priority=%d", (int)p->source_priority);
+  }
+
+  nr_txn_destroy(&txn);
+
+  /* Pre-existing (e.g. legacy) package already in txn->php_packages must
+   * survive the pull: nr_txn_pull_composer_packages() iterates and re-adds
+   * composer packages one at a time, it never swaps the whole map, so an
+   * unrelated entry from this same request should be untouched. */
+  entry.epoch = 3;
+  entry.last_sent_epoch = 2;
+  txn = build_txn_with_composer_entry(&entry);
+  nr_txn_add_php_package_from_source(txn, "baz/qux", "9.9.9",
+                                     NR_PHP_PACKAGE_SOURCE_LEGACY);
+
+  nr_txn_pull_composer_packages(txn);
+  p = nr_php_packages_get_package(txn->php_packages, "baz/qux");
+  tlib_pass_if_not_null("pre-existing legacy package not clobbered by pull", p);
+  if (p) {
+    tlib_pass_if_str_equal("pre-existing package version untouched", "9.9.9",
+                           p->package_version);
+  }
+  p = nr_php_packages_get_package(txn->php_packages, "foo/bar");
+  tlib_pass_if_not_null("composer package still pulled alongside it", p);
+
+  nr_txn_destroy(&txn);
+
+  /* Same-txn scan already fired: composer_detected/autoload_detected are
+   * already true on this txn (as scan-time code would leave them), so the
+   * "detected" metric fallback below must not fire a second time even
+   * though real pull work is pending. */
+  entry.epoch = 4;
+  entry.last_sent_epoch = 3;
+  txn = build_txn_with_composer_entry(&entry);
+  txn->composer_info.composer_detected = true;
+  txn->composer_info.autoload_detected = true;
+  txn->unscoped_metrics = nrm_table_create(2);
+
+  nr_txn_pull_composer_packages(txn);
+  tlib_pass_if_int_equal(
+      "already-detected: no fallback metric added",
+      0, nrm_table_size(txn->unscoped_metrics));
+
+  nr_txn_destroy(&txn);
+
+  /* Bootstrap loss: composer_detected/autoload_detected are false (the
+   * scan ran with no live txn, so scan-time code never set them), and
+   * real pull work is pending -- the fallback must fire both metrics
+   * exactly once on this txn. */
+  entry.epoch = 5;
+  entry.last_sent_epoch = 4;
+  txn = build_txn_with_composer_entry(&entry);
+  txn->unscoped_metrics = nrm_table_create(2);
+
+  nr_txn_pull_composer_packages(txn);
+  test_txn_metric_is("fallback: Composer/detected fires once",
+                     txn->unscoped_metrics, MET_FORCED,
+                     "Supportability/library/Composer/detected", 1, 0, 0, 0,
+                     0, 0);
+  test_txn_metric_is("fallback: Autoloader/detected fires once",
+                     txn->unscoped_metrics, MET_FORCED,
+                     "Supportability/library/Autoloader/detected", 1, 0, 0, 0,
+                     0, 0);
+
+  nr_txn_destroy(&txn);
+
+  /* No real work: epoch == last_sent_epoch, so the early return happens
+   * before the fallback is ever reached, regardless of the flags' state. */
+  entry.epoch = 5;
+  entry.last_sent_epoch = 5;
+  txn = build_txn_with_composer_entry(&entry);
+  txn->unscoped_metrics = nrm_table_create(2);
+
+  nr_txn_pull_composer_packages(txn);
+  tlib_pass_if_int_equal("no real work: fallback not reached", 0,
+                        nrm_table_size(txn->unscoped_metrics));
+
+  nr_txn_destroy(&txn);
+  nr_php_packages_destroy(&entry.packages);
+}
+
+static void test_txn_mark_composer_packages_sent(void) {
+  nr_composer_thread_entry_t entry = {0};
+  nrtxn_t* txn;
+
+  /*
+   * NULL parameters: ensure it does not crash
+   */
+  nr_txn_mark_composer_packages_sent(NULL);
+  txn = build_txn_with_composer_entry(NULL);
+  nr_txn_mark_composer_packages_sent(txn);
+  nr_txn_destroy(&txn);
+
+  /* Matching case: this txn's pulled epoch is still current -> marks sent */
+  entry.epoch = 3;
+  entry.last_sent_epoch = 1;
+  txn = build_txn_with_composer_entry(&entry);
+  txn->composer_info.composer_pull_epoch = 3;
+
+  nr_txn_mark_composer_packages_sent(txn);
+  tlib_pass_if_uint64_t_equal("last_sent_epoch caught up", 3,
+                              entry.last_sent_epoch);
+  nr_txn_destroy(&txn);
+
+  /* Race case: a newer scan overwrote entry after this txn pulled ->
+   * leave last_sent_epoch alone */
+  entry.epoch = 4;
+  entry.last_sent_epoch = 1;
+  txn = build_txn_with_composer_entry(&entry);
+  txn->composer_info.composer_pull_epoch
+      = 3; /* stale relative to entry.epoch */
+
+  nr_txn_mark_composer_packages_sent(txn);
+  tlib_pass_if_uint64_t_equal("last_sent_epoch NOT advanced on race", 1,
+                              entry.last_sent_epoch);
+  nr_txn_destroy(&txn);
+}
+
+static void test_txn_discard_composer_packages(void) {
+  nr_composer_thread_entry_t entry = {0};
+  nrtxn_t* txn;
+
+  /*
+   * NULL parameters: ensure it does not crash
+   */
+  nr_txn_discard_composer_packages(NULL);
+  txn = build_txn_with_composer_entry(NULL);
+  nr_txn_discard_composer_packages(txn);
+  nr_txn_destroy(&txn);
+
+  /* Discard after a scan: pull never ran (composer_pull_epoch still 0),
+   * entry has a newer epoch than last_sent_epoch -- unlike
+   * nr_txn_mark_composer_packages_sent, this must still advance
+   * last_sent_epoch unconditionally, with no epoch-match gate. Since there
+   * was genuinely unsent data (epoch != last_sent_epoch going in), the
+   * entry's packages/status must also be reset back to as if the scan
+   * never happened. */
+  entry.epoch = 5;
+  entry.last_sent_epoch = 2;
+  entry.packages = nr_php_packages_create();
+  nr_php_packages_add_package(
+      entry.packages, nr_php_package_create_with_source(
+                          "doctrine/orm", "2.5.0",
+                          NR_PHP_PACKAGE_SOURCE_COMPOSER));
+  entry.status = NR_COMPOSER_API_STATUS_PACKAGES_COLLECTED;
+  txn = build_txn_with_composer_entry(&entry);
+  /* composer_pull_epoch intentionally left at 0 -- pull never happened */
+
+  nr_txn_discard_composer_packages(txn);
+  tlib_pass_if_uint64_t_equal(
+      "discard advances last_sent_epoch even though pull never ran", 5,
+      entry.last_sent_epoch);
+  tlib_pass_if_null("discard of unsent data destroys entry->packages",
+                    entry.packages);
+  tlib_pass_if_true(
+      "discard of unsent data resets entry->status to UNSET",
+      NR_COMPOSER_API_STATUS_UNSET == entry.status, "status=%d",
+      (int)entry.status);
+
+  nr_txn_destroy(&txn);
+
+  /* Already caught up: no-op beyond the (already-matching) epoch write --
+   * an unrelated discard on an already-sent thread must not destroy
+   * legitimate packages/status history. */
+  entry.epoch = 5;
+  entry.last_sent_epoch = 5;
+  entry.packages = nr_php_packages_create();
+  nr_php_packages_add_package(
+      entry.packages, nr_php_package_create_with_source(
+                          "doctrine/orm", "2.5.0",
+                          NR_PHP_PACKAGE_SOURCE_COMPOSER));
+  entry.status = NR_COMPOSER_API_STATUS_PACKAGES_COLLECTED;
+  txn = build_txn_with_composer_entry(&entry);
+
+  nr_txn_discard_composer_packages(txn);
+  tlib_pass_if_uint64_t_equal("already caught up, stays caught up", 5,
+                              entry.last_sent_epoch);
+  tlib_pass_if_not_null(
+      "already caught up: entry->packages left untouched", entry.packages);
+  tlib_pass_if_true(
+      "already caught up: entry->status left untouched",
+      NR_COMPOSER_API_STATUS_PACKAGES_COLLECTED == entry.status, "status=%d",
+      (int)entry.status);
+
+  nr_txn_destroy(&txn);
+  nr_php_packages_destroy(&entry.packages);
 }
 
 static void test_nr_txn_suggest_package_supportability_metric(void) {
@@ -9405,12 +10011,15 @@ void test_main(void* p NRUNUSED) {
   test_should_create_span_events();
   test_parent_stacks();
   test_get_current_context();
+  test_get_current_segment_with_idx();
+  test_context_stack_cache();
   test_current_async_context_tracking();
   test_force_current_segment();
   test_txn_is_sampled();
   test_get_current_trace_id();
   test_get_current_span_id();
   test_finalize_parent_stacks();
+  test_set_open_segments_stop_time();
   test_max_segments_no_limit();
   test_max_segments_count_tree();
   test_max_segments();
@@ -9430,5 +10039,8 @@ void test_main(void* p NRUNUSED) {
   test_txn_log_configuration();
   test_nr_txn_add_php_package();
   test_nr_txn_add_php_package_from_source();
+  test_txn_pull_composer_packages();
+  test_txn_mark_composer_packages_sent();
+  test_txn_discard_composer_packages();
   test_nr_txn_suggest_package_supportability_metric();
 }

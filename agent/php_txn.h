@@ -114,15 +114,19 @@ extern nrobj_t* nr_php_txn_get_log_forwarding_labels(nrobj_t* labels);
  *
  * Returns : A pointer to the active segment for the current PHP context that a
  * function is executing in (either main context or a fiber context).
- * Note    : The NRPRG_SHARED(current_php_context) and
+ * Note    : The txn->current_php_context_idx and
  * txn->current_async_context values are in sync most of the time, but it's
- * important we keep track of both and use where appropriate.  Most of the time
- * they will be the same.  It's very rare that they aren't, but we want to
- * ensure we cover that case.   NRPRG_SHARED(current_php_context) is independent
- * of txn and always tells what context (fiber/main) PHP is executing in. 
+ * important we keep track of both and use where appropriate.  Most of the time
+ * they will be the same.  It's very rare that they aren't, but we want to
+ * ensure we cover that case.   NRPRG_SHARED(current_php_context) is independent
+ * of txn and always tells what context (fiber/main) PHP is executing in; its
+ * pooled string index in the string pool of the txn is
+ * txn->current_php_context_idx, which is 0 for the main context. A fiber switch
+ * sets the index, and so does the start of a txn inside a fiber, since a txn
+ * has its own string pool.
  * txn->current_async_context depends on the currently executing segment of the
  * txn and allows alignment with whatever segment is currently executing on the
- * txn.  Examples: We could be in a fiber with context
+ * txn.  Examples: We could be in a fiber with context
  * NRPRG_SHARED(current_php_context), but if we are creating a few additional
  * async segments for some async instrumentation we are doing then that would be
  * current txn context.  If a txn start/stop occurs, that will also change the
@@ -134,14 +138,15 @@ extern nrobj_t* nr_php_txn_get_log_forwarding_labels(nrobj_t* labels);
  * the last one the txn was executing. Any function that is based on an
  * execution trigger (ex: OAPI func_begin/end or the overwriting of
  * zend_execute_ex) implementation that does not use stacked segments (OAPI
- * implementation) must use NRPRG_SHARED(current_php_context) to retrieve the
- * segment and ensure both segment alignment with current context and correct
- * context parenting. Begin and end func are dependent on fiber context since it
- * deals with initial creation and proper retrieval of a segment.
- * NRPRG_SHARED(current_php_context) will always tell the current fiber context
- * (whether fiber or main) that we need to create or get a segment. Note :
- * Callers wishing to get the segment currently executing in
- * the txn should use nr_txn_get_current_segment_txn_context.
+ * implementation) must use this function, which reads
+ * txn->current_php_context_idx, to retrieve the segment and ensure both segment
+ * alignment with current context and correct context parenting. Begin and end
+ * func are dependent on fiber context since it deals with initial creation and
+ * proper retrieval of a segment. The index will always tell the current fiber
+ * context (whether fiber or main) that we need to create or get a segment, so
+ * no string is hashed or searched. Note : Callers wishing to get the segment
+ * currently executing in the txn should use
+ * nr_txn_get_current_segment_txn_context.
  * Callers wishing to
  * get the current segment on a specific context should use
  * nr_txn_get_current_segment() to get the current segment on any other context
@@ -149,7 +154,8 @@ extern nrobj_t* nr_php_txn_get_log_forwarding_labels(nrobj_t* labels);
  */
 static inline nr_segment_t* nr_php_txn_get_current_segment_php_context(
     nrtxn_t* txn) {
-  return nr_txn_get_current_segment(txn, NRPRG_SHARED(current_php_context));
+  return nr_txn_get_current_segment_with_idx(
+      txn, (NULL != txn) ? txn->current_php_context_idx : 0);
 }
 
 #endif /* PHP_TXN_HDR */

@@ -215,19 +215,19 @@ typedef enum _nr_cpu_usage_t {
   NR_CPU_USAGE_COUNT = 2
 } nr_cpu_usage_t;
 
-typedef enum {
-  NR_COMPOSER_API_STATUS_UNSET = 0,
-  NR_COMPOSER_API_STATUS_INVALID_USE = 1,
-  NR_COMPOSER_API_STATUS_INIT_FAILURE = 2,
-  NR_COMPOSER_API_STATUS_CALL_FAILURE = 3,
-  NR_COMPOSER_API_STATUS_PACKAGES_COLLECTED = 4,
-  NR_COMPOSER_API_STATUS_INVALID_RESULT = 5,
-} nr_composer_api_status_t;
-
 typedef struct _nr_composer_info_t {
   bool autoload_detected;
   bool composer_detected;
-  nr_composer_api_status_t api_status;
+  /*
+   * Borrowed pointer into this thread's entry in the owning nrapp_t's
+   * composer_map — not a copy. Fetched once in nr_txn_begin; see nr_app.h
+   * for the locking contract. NULL means either the fetch failed (rare
+   * allocation failure) or app was NULL at txn begin — treat as "unknown"
+   * at every read site, not as UNSET.
+   */
+  nr_composer_thread_entry_t* entry;
+  uint64_t composer_pull_epoch; /* epoch value this txn pulled at its pull
+                                    point, if any; 0 if never pulled */
 } nr_composer_info_t;
 
 /*
@@ -273,6 +273,17 @@ typedef struct _nrtxn_t {
   nr_hashmap_t* parent_stacks;     /* A hashmap of stacks to track the current
                                       parent in a tree of segments, keyed by async
                                       context */
+  /*
+   * The stack of the async context used last, so the per-function lookups
+   * in parent_stacks (a hash of the key and a compare) are only done when the
+   * context changes. Stacks are added and replaced only by
+   * nr_txn_set_context_stack(), and removed only by
+   * nr_txn_remove_context_stack(); both keep the cache in step, so the pointer
+   * never refers to a stack that was freed.
+   * The index is 0 and the pointer NULL until a stack has been looked up.
+   */
+  int cached_stack_idx;
+  nr_stack_t* cached_stack;
   nr_segment_t* force_current_segment; /* Enforce a current segment for the
                                           default context, overriding the
                                           default parent stack. Only used with
@@ -290,6 +301,16 @@ typedef struct _nrtxn_t {
                             * this field */
 
   int current_async_context; /* Execution context (pooled string index) */
+
+  /*
+   * Pooled string index (in trace_strings) of the PHP context (main or a fiber)
+   * the agent is executing in, or 0 for the main context. It follows the PHP
+   * context, not the segment stacks like current_async_context does. It is
+   * kept per transaction because the string pool is: a transaction that is
+   * ended and started again, in a fiber or not, gets a new pool, and the index
+   * is set again for the new one.
+   */
+  int current_php_context_idx;
 
   nr_error_t* error;            /* Captured error */
   nr_slowsqls_t* slowsqls;      /* Slow SQL statements */
@@ -1091,6 +1112,91 @@ extern nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
                                                 const char* async_context);
 
 /*
+ * Purpose : Get a pointer to the segment executing in a given async context,
+ *           for a caller that has the pooled string index of the context, so
+ *           no string has to be hashed or searched.
+ *
+ * Params  : 1. The transaction.
+ *           2. The index of the async context in txn->trace_strings, or 0 for
+ *              the main context.
+ *
+ * Returns : The current segment of the context, or NULL if the transaction is
+ *           NULL or the context has no segment.
+ */
+extern nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
+                                                         int async_context_idx);
+
+/*
+ * Purpose : Get the stack of segments of an async context.
+ *
+ * Params  : 1. The transaction, not NULL.
+ *           2. The index of the async context in txn->trace_strings, not 0.
+ *
+ * Returns : The stack, or NULL if the context has none. The last stack
+ *           found is cached in the transaction.
+ *
+ * Note    : Every lookup of txn->parent_stacks goes through this function,
+ *           every addition or replacement through nr_txn_set_context_stack()
+ *           and every removal through nr_txn_remove_context_stack(), which
+ *           keep the cache in step. The function is inline because it is
+ *           called for every function a fiber runs.
+ */
+static inline nr_stack_t* nr_txn_get_context_stack(nrtxn_t* txn, int idx) {
+  nr_stack_t* stack;
+
+  if (idx == txn->cached_stack_idx && NULL != txn->cached_stack) {
+    return txn->cached_stack;
+  }
+
+  stack = (nr_stack_t*)nr_hashmap_index_get(txn->parent_stacks, (uint64_t)idx);
+  if (NULL != stack) {
+    txn->cached_stack_idx = idx;
+    txn->cached_stack = stack;
+  }
+  return stack;
+}
+
+/*
+ * Purpose : Add the stack of segments of an async context, or replace it.
+ *
+ * Params  : 1. The transaction.
+ *           2. The index of the async context in txn->trace_strings, not 0.
+ *           3. The stack, which the transaction owns from here on and frees
+ *              when the transaction is destroyed or the stack is replaced.
+ *
+ * Returns : NR_SUCCESS, or NR_FAILURE if a parameter is invalid or the
+ *           transaction has no hashmap of stacks. The stack is then still the
+ *           caller's.
+ *
+ * Note    : The cache of nr_txn_get_context_stack() is cleared before the
+ *           hashmap changes, so it never holds a stack that was freed, and set
+ *           to the new stack when the hashmap has it. Nothing replaces a stack
+ *           today; this keeps the cache valid if something does.
+ */
+extern nr_status_t nr_txn_set_context_stack(nrtxn_t* txn,
+                                            int idx,
+                                            nr_stack_t* stack);
+
+/*
+ * Purpose : Remove the stack of segments of an async context and free it.
+ *
+ * Params  : 1. The transaction.
+ *           2. The index of the async context in txn->trace_strings, not 0.
+ *
+ * Returns : NR_SUCCESS if the context had a stack, NR_FAILURE if a parameter
+ *           is invalid or the context has no stack.
+ *
+ * Note    : The cache of nr_txn_get_context_stack() is cleared first if it
+ *           holds the stack that is freed, and is left as it is otherwise,
+ *           including when the removal is refused. Any code that removes a
+ *           stack must use this function and not delete from
+ *           txn->parent_stacks directly. The stack must not be in use:
+ *           segments that still refer to the context keep their index, and a
+ *           later lookup of the index finds no stack.
+ */
+extern nr_status_t nr_txn_remove_context_stack(nrtxn_t* txn, int idx);
+
+/*
  * Purpose : Get a pointer to the currently-executing segment for a given
  *           async context.
  *
@@ -1103,7 +1209,8 @@ extern nr_segment_t* nr_txn_get_current_segment(nrtxn_t* txn,
  */
 static inline nr_segment_t* nr_txn_get_current_segment_txn_context(
     nrtxn_t* txn) {
-  return nr_txn_get_current_segment(txn, nr_txn_get_current_context(txn));
+  return nr_txn_get_current_segment_with_idx(
+      txn, (NULL != txn) ? txn->current_async_context : 0);
 }
 
 /*
@@ -1203,6 +1310,29 @@ extern char* nr_txn_get_current_span_id(nrtxn_t* txn,
 extern void nr_txn_finalize_parent_stacks(nrtxn_t* txn);
 
 /*
+ * Purpose : Set the stop time of the segments that are still open, without
+ *           ending them.
+ *
+ *           Every segment in the parent stacks maintained by the transaction,
+ *           other than the root, whose stop time is still 0 and which didn't
+ *           start after the given stop time, gets it. Nothing is ended or
+ *           removed from the parent stacks: nr_txn_finalize_parent_stacks()
+ *           ends them later, and nr_segment_end() keeps a stop time that is
+ *           already set.
+ *
+ *           With nr_txn_set_timing(), which moves only the root's stop time,
+ *           this lets a caller stop a transaction at a time before it ends,
+ *           with no segment that started before that time left open past it.
+ *           A segment that started later is left alone, and ends when the
+ *           stacks are finalised.
+ *
+ * Params  : 1. The transaction.
+ *           2. The stop time, relative to the start of the transaction.
+ */
+extern void nr_txn_set_open_segments_stop_time(nrtxn_t* txn,
+                                               nrtime_t stop_time);
+
+/*
  * Purpose : Returns the number of segments allocated for this transaction.
  *
  *           This number is the number of segments obtained by the slab
@@ -1270,6 +1400,97 @@ nr_php_package_t* nr_txn_add_php_package_from_source(
 extern nr_php_package_t* nr_txn_add_php_package(nrtxn_t* txn,
                                                 char* package_name,
                                                 char* package_version);
+
+/*
+ * Purpose : Pull any Composer packages newly scanned into this txn's
+ *           per-thread composer entry (txn->composer_info.entry) into the
+ *           transaction's own php_packages, if the entry's epoch has moved
+ *           on since this txn last pulled.
+ *
+ *           Assumed to run only on the entry's owning thread, as part of
+ *           that thread's own request lifecycle -- no locking is taken
+ *           here, matching the fact that only that thread ever touches its
+ *           own entry (see nr_app.h for the app_lock contract, which
+ *           governs the composer_map structure and a separate cross-thread
+ *           read path, not this same-thread pull).
+ *
+ * Params  : 1. The transaction.
+ *
+ * Returns : Nothing.
+ */
+extern void nr_txn_pull_composer_packages(nrtxn_t* txn);
+
+/*
+ * Purpose : Mark this txn's pulled Composer packages as sent by advancing
+ *           the per-thread entry's last_sent_epoch to match the epoch this
+ *           txn pulled, provided no newer scan has overwritten the entry
+ *           since then (otherwise left alone, so a future pull picks up
+ *           the newer epoch).
+ *
+ *           Assumed to run only on the entry's owning thread, for the same
+ *           reason as nr_txn_pull_composer_packages above -- no locking is
+ *           taken here.
+ *
+ * Params  : 1. The transaction.
+ *
+ * Returns : Nothing.
+ */
+extern void nr_txn_mark_composer_packages_sent(nrtxn_t* txn);
+
+/*
+ * Purpose : Unconditionally advance this txn's per-thread composer entry's
+ *           last_sent_epoch to match entry->epoch, without going through
+ *           the normal pull/mark-sent path above (which nr_php_txn_end
+ *           skips entirely when a transaction is already known to be
+ *           ignored before nr_txn_end runs). Used so that a discarded
+ *           transaction's pending Composer scan isn't inherited and
+ *           re-reported by the next transaction on this thread.
+ *
+ *           That invariant is scoped to callers on this route only. A
+ *           transaction that is only marked ignored during nr_txn_end --
+ *           by an ignore-type url or transaction_name rule -- has already
+ *           pulled, never reaches this function, and deliberately leaves
+ *           the entry alone so the next transaction on the thread re-pulls
+ *           and reports the scan. Both routes report a given scan at most
+ *           once; they differ in whether it is swallowed or deferred. See
+ *           nr_php_txn_end for why that difference is intentional.
+ *
+ *           If entry->epoch != entry->last_sent_epoch going in (i.e. there
+ *           was a genuinely unsent scan to swallow), also destroys
+ *           entry->packages and resets entry->status to
+ *           NR_COMPOSER_API_STATUS_UNSET, so the entry reads back exactly
+ *           as if the scan had never happened -- this is what lets the
+ *           legacy-detection suppression guard in
+ *           nr_txn_add_php_package_from_source() correctly re-arm for the
+ *           next transaction on this thread, instead of staying
+ *           permanently suppressed by a stale COLLECTED status. If the
+ *           entry was already fully sent (epoch == last_sent_epoch), this
+ *           is a no-op beyond the epoch write -- an unrelated discard on an
+ *           already-sent thread must not destroy legitimate history.
+ *
+ *           Unlike nr_txn_mark_composer_packages_sent(), this does not
+ *           gate on composer_pull_epoch == entry->epoch, because the pull
+ *           never ran on this path -- composer_pull_epoch is still 0 (or
+ *           stale). The write happens regardless.
+ *
+ *           Assumed to run only on the entry's owning thread, for the same
+ *           reason as nr_txn_pull_composer_packages/
+ *           nr_txn_mark_composer_packages_sent above -- no locking is
+ *           taken here.
+ *
+ *           Known limitation: if a Composer scan and this discard land in
+ *           the same transaction, that scan's data is lost -- permanently
+ *           in a persistent-worker context (no future autoload event will
+ *           re-scan), harmlessly in traditional per-request contexts
+ *           (which get another chance next request). This matches how a
+ *           discarded transaction's data is already treated everywhere
+ *           else, with no special-casing for Composer.
+ *
+ * Params  : 1. The transaction.
+ *
+ * Returns : Nothing.
+ */
+extern void nr_txn_discard_composer_packages(nrtxn_t* txn);
 
 /*
  * Purpose : Add php package suggestion to transaction. This function

@@ -21,7 +21,7 @@ typedef struct _nrphpglobals_t {
   int cli;                  /* Set to 1 if this is a cli/cgi invocation */
   char* ssl_cafile;         /* Path to SSL CA bundle */
   char* ssl_capath;         /* Path to directory of SSL CA certs */
-  char* collector;          /* Collector host */
+  char* collector;          /* Collector host; read per transaction */
   char* proxy;              /* Egress proxy */
   char* daemon;             /* Path to daemon executable */
   char* pidfile;            /* Path to PID file */
@@ -74,14 +74,22 @@ typedef struct _nrphpglobals_t {
   char* apache_add;    /* Additional Apache version information */
   int is_apache;       /* 1 if the process is Apache, 0 otherwise */
   int apache_threaded; /* 1 if a threaded MPM is in use, 0 otherwise */
+#ifdef ZTS
+  int is_frankenphp;   /* 1 if the process is FrankenPHP, 0 otherwise */
+  char* frankenphp_version; /* Version of the frankenphp module, read at every
+                               MINIT. NULL if the process is not FrankenPHP or
+                               the module has no version. */
+#endif
   int preload_framework_library_detection; /* Enables preloading framework and
                                               library detection */
   int composer_api_per_process_detection;  /* Enables per-process VM package
                                               detection when Composer API is also
                                               enabled */
-  nr_composer_api_status_t composer_api_status; /* Composer API's status */
   char* docker_id; /* 64 byte hex docker ID parsed from /proc/self/mountinfo */
   bool laravel_horizon_worker_used; /* Set to true if Laravel Horizon is used */
+#ifdef ZTS
+  int ini_startup_done; /* Set in MINIT once the INI entries are registered */
+#endif
 
   /* Original PHP callback pointer contents */
   nrphperrfn_t orig_error_cb;
