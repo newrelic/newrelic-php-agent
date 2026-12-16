@@ -27,6 +27,11 @@
 #include "util_memory.h"
 #include "util_syscalls.h"
 
+#ifdef ZEND_MAX_EXECUTION_TIMERS
+#pragma weak zend_max_execution_timer_shutdown
+#endif
+
+
 static void test_nr_php_get_daemon_startup_mode(void) {
   nr_daemon_startup_mode_t daemon_startup_mode;
 
@@ -213,7 +218,9 @@ static void test_ini_startup_refresh_keeps_process_globals(void) {
 static void end_tsrm_thread(void) {
 #ifdef ZEND_MAX_EXECUTION_TIMERS
   /* Delete the timer PHP created for this thread. */
-  zend_max_execution_timer_shutdown();
+  if (NULL != zend_max_execution_timer_shutdown) {
+    zend_max_execution_timer_shutdown();
+  }
 #endif
   /* Free what request shutdown would have: the thread's working directory. */
   virtual_cwd_deactivate();
