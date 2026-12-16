@@ -181,6 +181,16 @@ jobs:
         run: |
           CLANG_FORMAT_VENV="$RUNNER_TEMP/clang-format-venv" \
             "$RUNNER_TEMP/bats-core/bin/bats" make/clang-format/tests
+      # With continue-on-error the job is green even when a step failed, so this step says so in the summary.
+      - name: Report that the script tests failed
+        if: failure()
+        run: |
+          {
+            echo '### The clang-format script tests failed'
+            echo
+            echo 'A step of the job failed. If the tests themselves failed, the log of the step'
+            echo '"Test the clang-format scripts" has the details.'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   daemon-unit-tests-amd64:
     runs-on: ubuntu-latest

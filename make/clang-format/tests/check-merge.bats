@@ -206,10 +206,11 @@ stub_venv() {
   [ ! -e "$BATS_TEST_TMPDIR/reported" ]
 }
 
-@test "repo config color.ui=always and diff.renames=true do not change the result" {
+@test "repo config color.ui=always, diff.renames=true and diff.noprefix=true do not change the result" {
   make_repo
   git config color.ui always
   git config diff.renames true
+  git config diff.noprefix true
   pr_write src/new.c "$MISFORMATTED"
   merge_pr
 

@@ -84,7 +84,7 @@ c_files_with_added_lines() {
 # the middle of a line, which would swallow the closing fence: drop that line.
 violations_summary() {
   local fence size
-  fence="$({ grep -oE '`+' "$1" || [ "$?" -eq 1 ]; } |
+  fence="$({ LC_ALL=C grep -oE '`+' "$1" || [ "$?" -eq 1 ]; } |
     awk '{ if (length($0) > n) n = length($0) } END { if (n < 3) n = 3; for (i = 0; i <= n; i++) printf "`" }')"
   size=$(( $(wc -c < "$1") ))
   cat <<'EOF'
