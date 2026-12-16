@@ -813,8 +813,13 @@ typedef struct {
  * new log file, so this counts what the current engine logged.
  */
 static size_t log_count(const char* text) {
+#if ZEND_MODULE_API_NO >= ZEND_8_6_X_API_NO
+  char* log = nr_read_file_contents(zend_ini_string_literal("newrelic.logfile"),
+                                    64 * 1024 * 1024);
+#else
   char* log
       = nr_read_file_contents(INI_STR("newrelic.logfile"), 64 * 1024 * 1024);
+#endif
   const char* cursor = log;
   size_t count = 0;
 
