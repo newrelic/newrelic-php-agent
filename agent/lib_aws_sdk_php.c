@@ -36,7 +36,9 @@
 /*
  * The AWS partitions. A region belongs to the partition whose prefix it starts
  * with. "aws" is the default and must stay last: it has no prefix and takes
- * every region that matches none of the others.
+ * every region that matches none of the others. This follows the logic of the
+ * aws-sdk-php PartitionEndpointProvider, which derives the partition from the
+ * region and defaults to "aws".
  *
  * Sources: the partitions of aws-sdk-php 3.415.0 (src/data/endpoints.json) and
  * botocore (botocore/data/partitions.json), read on 2026-12-16. The AWS IAM
