@@ -1411,8 +1411,14 @@ function test_basic() {
   tap_equal(42, $redis->evalsha(sha1($lua)), 'we can EVAL a lua script with an SHA hash');
 
   $msg = 'So Long, and Thanks for All the Fish';
+  /* A pipelined command is only queued: the call takes about a microsecond
+     with a short key, and the agent does not report a segment whose start and
+     stop times are equal. The 64 KB key makes the queued calls last long
+     enough to always be reported. The key is the same in every run, so it is
+     overwritten and does not accumulate. */
+  $pipeline_key = str_repeat('k', 65536);
   tap_assert(is_object($redis->pipeline()), 'we can start a pipeline');
-  tap_assert(is_object($redis->set($key1, $msg)->get($key1)), 'we can execute commands in a pipeline');
+  tap_assert(is_object($redis->set($pipeline_key, $msg)->get($pipeline_key)), 'we can execute commands in a pipeline');
   tap_equal([true, $msg], $redis->exec(), 'exec returns the correct response');
 
   tap_equal(2, $redis->del([$key1, $key2]), 'delete our temp keys');

@@ -124,11 +124,13 @@ func runWorker(cfg *Config) {
 	// --watchdog-foreground flags were supplied.
 	hasProgenitor := !(cfg.Foreground || cfg.WatchdogForeground)
 
+	ready := workerReady(cfg, p)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel() // Ensure that the context is always cancelled when the worker exits, not only when signal is caught.
 
 	select {
-	case <-listenAndServe(ctx, cfg.BindAddr, errorChan, p, hasProgenitor):
+	case <-listenAndServe(ctx, cfg.BindAddr, errorChan, p, hasProgenitor, ready, ds.SendReady):
 		log.Debugf("listener shutdown - exiting")
 	case err := <-errorChan:
 		if err != nil {
@@ -153,8 +155,10 @@ func runWorker(cfg *Config) {
 
 // listenAndServe starts and supervises the listener. If the listener
 // terminates with an error, it is sent on errorChan; otherwise, the
-// returned channel is closed to indicate a clean exit.
-func listenAndServe(ctx context.Context, address string, errorChan chan<- error, p *newrelic.Processor, hasProgenitor bool) <-chan struct{} {
+// returned channel is closed to indicate a clean exit. With a progenitor,
+// the worker calls sendReady once the listener is open and ready is closed
+// (a nil ready means at once).
+func listenAndServe(ctx context.Context, address string, errorChan chan<- error, p *newrelic.Processor, hasProgenitor bool, ready <-chan struct{}, sendReady func() error) <-chan struct{} {
 	doneChan := make(chan struct{})
 
 	go func() {
@@ -221,9 +225,9 @@ func listenAndServe(ctx context.Context, address string, errorChan chan<- error,
 		log.Infof("daemon listening on %s", addr)
 
 		if hasProgenitor {
-			if err := ds.SendReady(); err != nil {
-				log.Debugf("error sending signal to the progenitor process that the worker is ready: %v", err)
-			}
+			// Serve while waiting: agents that are already running can
+			// connect and send appinfo before the progenitor is told.
+			go signalReady(ctx, ready, sendReady)
 		}
 
 		if err = list.Serve(newrelic.CommandsHandler{Processor: p}); err != nil {
@@ -240,6 +244,40 @@ func listenAndServe(ctx context.Context, address string, errorChan chan<- error,
 	}()
 
 	return doneChan
+}
+
+// workerReady returns what the worker waits for, once it is listening,
+// before it tells its progenitor that it is ready. nil means nothing.
+//
+// When the agent spawns the daemon, the progenitor's wait
+// (newrelic.daemon.start_timeout) is what keeps the agent's MINIT from
+// returning too early. A listening socket isn't enough for the agent's first
+// appinfo query to start a connect: that also needs utilization data. So in
+// that case the worker reports ready only once it has both. A daemon started
+// any other way reports ready as soon as it listens.
+func workerReady(cfg *Config, p *newrelic.Processor) <-chan struct{} {
+	if cfg.Agent {
+		return p.UtilizationReady()
+	}
+	return nil
+}
+
+// signalReady calls send once ready is closed, or at once if ready is nil.
+// It returns without calling send if ctx is done first.
+func signalReady(ctx context.Context, ready <-chan struct{}, send func() error) {
+	if ready != nil {
+		start := time.Now()
+		select {
+		case <-ready:
+			log.Debugf("waited %v after listening for utilization data before reporting ready", time.Since(start))
+		case <-ctx.Done():
+			return
+		}
+	}
+
+	if err := send(); err != nil {
+		log.Debugf("error sending signal to the progenitor process that the worker is ready: %v", err)
+	}
 }
 
 // processTxnData starts and supervises the processor. We expect the

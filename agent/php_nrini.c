@@ -4,10 +4,12 @@
  */
 #include "php_agent.h"
 #include "php_execute.h"
+#include "php_frankenphp_gate.h"
 #include "php_globals.h"
 #include "php_hash.h"
 #include "php_internal_instrument.h"
 #include "php_user_instrument.h"
+#include "php_user_instrument_wraprec_hashmap.h"
 
 #include "nr_commands.h"
 #include "nr_configstrings.h"
@@ -443,12 +445,41 @@ static PHP_INI_DISP(nr_framework_dh) {
  *   ZEND_INI_STAGE_HTACCESS
  */
 
+#ifdef ZTS
+/*
+ * ZTS: PHP re-runs every INI handler with ZEND_INI_STAGE_STARTUP on each new
+ * thread (zend_ini_refresh_caches), long after MINIT. That is how the new
+ * thread gets its own INI values, so per-thread work (what a handler stores
+ * through mh_arg1/mh_arg2) must always run. Process-global work was done once,
+ * when MINIT registered the entries, and must be skipped: repeating it frees
+ * or rewrites state that threads already running read without a lock. A
+ * handler that only writes process-global state starts with
+ * NR_INI_SKIP_STARTUP_REFRESH. The exceptions fill a per-thread value too
+ * and skip only their process-wide part: nr_enabled_mh, nr_wtfuncs_mh and
+ * nr_ttcustom_mh.
+ */
+#define NR_INI_STARTUP_REFRESH(stage) \
+  (ZEND_INI_STAGE_STARTUP == (stage)  \
+   && NR_PHP_PROCESS_GLOBALS(ini_startup_done))
+#else
+#define NR_INI_STARTUP_REFRESH(stage) 0
+#endif
+
+/* For handlers whose only effect is on process-global state. */
+#define NR_INI_SKIP_STARTUP_REFRESH(stage) \
+  do {                                     \
+    if (NR_INI_STARTUP_REFRESH(stage)) {   \
+      return SUCCESS;                      \
+    }                                      \
+  } while (0)
+
 static PHP_INI_MH(nr_logfile_mh) {
   (void)entry;
   (void)mh_arg1;
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   if (0 != NEW_VALUE_LEN) {
@@ -465,6 +496,7 @@ static PHP_INI_MH(nr_daemon_auditlog_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(daemon_auditlog));
@@ -484,6 +516,7 @@ static PHP_INI_MH(nr_high_security_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   val = nr_bool_from_str(NEW_VALUE);
@@ -510,6 +543,7 @@ static PHP_INI_MH(nr_preload_framework_library_detection_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   val = nr_bool_from_str(NEW_VALUE);
@@ -532,6 +566,7 @@ static PHP_INI_MH(nr_composer_per_process_detection_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   val = nr_bool_from_str(NEW_VALUE);
@@ -558,6 +593,7 @@ static PHP_INI_MH(nr_loglevel_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   if (0 != NEW_VALUE_LEN) {
@@ -587,6 +623,7 @@ static PHP_INI_MH(nr_daemon_logfile_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(daemon_logfile));
@@ -603,6 +640,7 @@ static PHP_INI_MH(nr_daemon_loglevel_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(daemon_loglevel));
@@ -620,6 +658,7 @@ static PHP_INI_MH(nr_daemon_port_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(udspath));
@@ -639,6 +678,7 @@ static PHP_INI_MH(nr_daemon_address_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(address_path));
@@ -657,6 +697,7 @@ static PHP_INI_MH(nr_daemon_ssl_cafile_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(ssl_cafile));
@@ -674,6 +715,7 @@ static PHP_INI_MH(nr_daemon_ssl_capath_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(ssl_capath));
@@ -685,12 +727,18 @@ static PHP_INI_MH(nr_daemon_ssl_capath_mh) {
   return SUCCESS;
 }
 
+/*
+ * Unlike the other daemon strings, which only MINIT reads, collector is
+ * copied on every transaction begin (php_txn.c), so a refresh must not free
+ * and replace it under a running thread.
+ */
 static PHP_INI_MH(nr_daemon_collector_host_mh) {
   (void)entry;
   (void)mh_arg1;
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(collector));
@@ -708,6 +756,7 @@ static PHP_INI_MH(nr_daemon_proxy_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(proxy));
@@ -725,6 +774,7 @@ static PHP_INI_MH(nr_daemon_location_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(daemon));
@@ -743,6 +793,7 @@ static PHP_INI_MH(nr_daemon_pidfile_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(pidfile));
@@ -760,6 +811,7 @@ static PHP_INI_MH(nr_daemon_app_timeout_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(daemon_app_timeout));
@@ -778,6 +830,7 @@ static PHP_INI_MH(nr_daemon_app_connect_timeout_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   if (0 != NEW_VALUE_LEN) {
@@ -797,6 +850,7 @@ static PHP_INI_MH(nr_daemon_start_timeout_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   nr_free(NR_PHP_PROCESS_GLOBALS(daemon_start_timeout));
@@ -818,6 +872,7 @@ static PHP_INI_MH(nr_daemon_dont_launch_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   if (NEW_VALUE_LEN > 0) {
@@ -872,6 +927,7 @@ static PHP_INI_MH(nr_daemon_special_curl_verbose_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   if (NEW_VALUE_LEN > 0) {
@@ -890,6 +946,7 @@ static PHP_INI_MH(nr_daemon_special_integration_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   if (NEW_VALUE_LEN > 0) {
@@ -983,6 +1040,7 @@ static PHP_INI_MH(nr_special_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
 
   NR_PHP_PROCESS_GLOBALS(special_flags).no_sql_parsing = 0;
   NR_PHP_PROCESS_GLOBALS(special_flags).show_sql_parsing = 0;
@@ -1036,6 +1094,7 @@ static PHP_INI_MH(nr_feature_flag_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
 
   /*
    * Set default feature flag values. For example, for a feature flag called
@@ -1057,6 +1116,7 @@ static PHP_INI_MH(nr_special_appinfo_timeout_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   if (0 != NEW_VALUE_LEN) {
@@ -1092,6 +1152,7 @@ static PHP_INI_MH(nr_special_disable_instrumentation_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
 
   if (0 != NEW_VALUE_LEN) {
     foreach_list(NEW_VALUE, foreach_disable_instrumentation TSRMLS_CC);
@@ -1106,6 +1167,7 @@ static PHP_INI_MH(nr_special_expensive_node_min_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   if (0 != NEW_VALUE_LEN) {
@@ -1126,6 +1188,7 @@ static PHP_INI_MH(nr_special_enable_extension_instrumentation_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   val = nr_bool_from_str(NEW_VALUE);
@@ -1163,7 +1226,7 @@ static PHP_INI_MH(nr_enabled_mh) {
     return FAILURE;
   }
 
-  if (PHP_INI_STAGE_STARTUP == stage) {
+  if (PHP_INI_STAGE_STARTUP == stage && !NR_INI_STARTUP_REFRESH(stage)) {
     /*
      * This behaviour is different depending on whether we are doing MINIT
      * or RINIT. In the MINIT case (this one) if we were disabled then this
@@ -1625,6 +1688,7 @@ static PHP_INI_MH(nr_tt_internal_mh) {
   (void)mh_arg2;
   (void)mh_arg3;
   (void)stage;
+  NR_INI_SKIP_STARTUP_REFRESH(stage);
   NR_UNUSED_TSRMLS;
 
   val = nr_bool_from_str(NEW_VALUE);
@@ -1677,6 +1741,103 @@ static PHP_INI_MH(nr_framework_mh) {
   return FAILURE;
 }
 
+#ifdef ZTS
+/*
+ * newrelic.frankenphp.worker_mode is "auto", "force" or "off", in any case.
+ * "on", "1", "true" and "yes" are read as auto, and "false", "no", "none",
+ * "null", "0" and an empty value as off.
+ *
+ * PHP's INI parser rewrites an unquoted on, yes or true to "1", and an
+ * unquoted off, no, false, none or null to an empty string, before the handler
+ * runs. A quoted value reaches the handler as written, so the handler matches
+ * the words too, and a quoted value means what the unquoted one does. It
+ * can't tell "off" from an unquoted off, and takes an empty value for off, as
+ * nr_recordsql_mh takes an empty value for off. Mapping the empty value to
+ * auto instead would leave worker mode recording for an administrator who
+ * turned it off. For the same reason "0", which is what the parser hands over
+ * for 0, quoted or not, is off too.
+ *
+ * "on" isn't allowed to mean force: a boolean-looking value would then opt
+ * into versions the agent doesn't support without saying so. It is read as
+ * auto, which the agent logs once per MINIT. The handler can't tell an
+ * unquoted on from an unquoted yes or true, which all arrive as "1", so the
+ * log names them all.
+ *
+ * Any other value is refused, with a warning in the agent log. PHP then gives
+ * the setting its default, auto, so worker mode keeps recording.
+ */
+static PHP_INI_MH(nr_frankenphp_worker_mode_mh) {
+  nriniuint_t* p;
+  nr_php_frankenphp_setting_t val;
+  char* base = (char*)ts_resource(*((int*)mh_arg2));
+
+  p = (nriniuint_t*)(base + (size_t)mh_arg1);
+
+  (void)mh_arg3;
+  NR_UNUSED_TSRMLS;
+
+  if (0 == NEW_VALUE_LEN || 0 == nr_strcmp(NEW_VALUE, "0")
+      || 0 == nr_stricmp(NEW_VALUE, "off")
+      || 0 == nr_stricmp(NEW_VALUE, "false") || 0 == nr_stricmp(NEW_VALUE, "no")
+      || 0 == nr_stricmp(NEW_VALUE, "none")
+      || 0 == nr_stricmp(NEW_VALUE, "null")) {
+    val = NR_PHP_FRANKENPHP_SETTING_OFF;
+  } else if (0 == nr_stricmp(NEW_VALUE, "auto")) {
+    val = NR_PHP_FRANKENPHP_SETTING_AUTO;
+  } else if (0 == nr_stricmp(NEW_VALUE, "force")) {
+    val = NR_PHP_FRANKENPHP_SETTING_FORCE;
+  } else if (0 == nr_strcmp(NEW_VALUE, "1") || 0 == nr_stricmp(NEW_VALUE, "on")
+             || 0 == nr_stricmp(NEW_VALUE, "true")
+             || 0 == nr_stricmp(NEW_VALUE, "yes")) {
+    val = NR_PHP_FRANKENPHP_SETTING_AUTO_FROM_ON;
+  } else {
+    /*
+     * The log file and level come before this setting in the INI table, so
+     * both are set when PHP first runs the handler at startup. The per-thread
+     * runs that follow would log the same value once for each thread.
+     */
+    if (!NR_INI_STARTUP_REFRESH(stage)) {
+      nrl_warning(NRL_INIT,
+                  "Invalid " NR_PHP_FRANKENPHP_INI_WORKER_MODE
+                  " value " NRP_FMT "; using \"auto\" instead.",
+                  NRP_CONFIG(NEW_VALUE));
+    }
+    p->where = 0;
+    return FAILURE;
+  }
+
+  p->value = (zend_uint)val;
+  p->where = stage;
+
+  return SUCCESS;
+}
+
+/*
+ * ZTS MINIT callbacks for INI wraprec creation. These match the foreach_fn_t
+ * signature and route to the INI hashmap instead of the per-request hashmap.
+ */
+static void nr_ini_wraprec_add_naming_fn(const char* namestr,
+                                         int namestrlen) {
+  nruserfn_t* wraprec
+      = nr_php_user_instrument_wraprec_hashmap_ini_add(namestr, namestrlen);
+
+  if (NULL != wraprec) {
+    wraprec->is_names_wt_simple = 1;
+  }
+}
+
+static void nr_ini_wraprec_add_custom_tracer(const char* namestr,
+                                             int namestrlen) {
+  nruserfn_t* wraprec
+      = nr_php_user_instrument_wraprec_hashmap_ini_add(namestr, namestrlen);
+
+  if (NULL != wraprec) {
+    wraprec->create_metric = 1;
+    wraprec->is_user_added = 1;
+  }
+}
+#endif /* ZTS */
+
 static PHP_INI_MH(nr_wtfuncs_mh) {
   (void)entry;
   (void)mh_arg1;
@@ -1684,7 +1845,19 @@ static PHP_INI_MH(nr_wtfuncs_mh) {
   (void)mh_arg3;
 
   if (NEW_VALUE_LEN > 0) {
+#ifdef ZTS
+    /*
+     * ZTS: only the MINIT call stages wraprecs. Values applied after startup
+     * (per-directory, .htaccess) are ignored, and the STARTUP-stage refresh
+     * on each new thread is skipped so it doesn't write the process-global
+     * hashmaps while other threads are reading them.
+     */
+    if (ZEND_INI_STAGE_STARTUP == stage && !NR_INI_STARTUP_REFRESH(stage)) {
+      foreach_list(NEW_VALUE, nr_ini_wraprec_add_naming_fn);
+    }
+#else
     foreach_list(NEW_VALUE, nr_php_add_transaction_naming_function TSRMLS_CC);
+#endif /* ZTS */
   }
 
   NRPRG_SHARED(wtfuncs_where) = stage;
@@ -1698,7 +1871,19 @@ static PHP_INI_MH(nr_ttcustom_mh) {
   (void)mh_arg3;
 
   if (0 != NEW_VALUE_LEN) {
+#ifdef ZTS
+    /*
+     * ZTS: only the MINIT call stages wraprecs. Values applied after startup
+     * (per-directory, .htaccess) are ignored, and the STARTUP-stage refresh
+     * on each new thread is skipped so it doesn't write the process-global
+     * hashmaps while other threads are reading them.
+     */
+    if (ZEND_INI_STAGE_STARTUP == stage && !NR_INI_STARTUP_REFRESH(stage)) {
+      foreach_list(NEW_VALUE, nr_ini_wraprec_add_custom_tracer);
+    }
+#else
     foreach_list(NEW_VALUE, nr_php_add_custom_tracer TSRMLS_CC);
+#endif /* ZTS */
   }
 
   NRPRG_SHARED(ttcustom_where) = stage;
@@ -1944,7 +2129,11 @@ static PHP_INI_MH(nr_custom_events_max_samples_stored_mh) {
 static PHP_INI_MH(nr_wordpress_hooks_options_mh) {
   nrinistr_t* p;
 
+#ifndef ZTS
   char* base = (char*)mh_arg2;
+#else
+  char* base = (char*)ts_resource(*((int*)mh_arg2));
+#endif
 
   p = (nrinistr_t*)(base + (size_t)mh_arg1);
 
@@ -1977,7 +2166,11 @@ static PHP_INI_MH(nr_wordpress_hooks_options_mh) {
 static PHP_INI_MH(nr_dt_sampler_remote_parent_mh) {
   nrinistr_t* p;
 
+#ifndef ZTS
   char* base = (char*)mh_arg2;
+#else
+  char* base = (char*)ts_resource(*((int*)mh_arg2));
+#endif
   p = (nrinistr_t*)(base + (size_t)mh_arg1);
   bool parent_sampled = false;
 
@@ -2383,6 +2576,17 @@ STD_PHP_INI_ENTRY_EX("newrelic.framework",
                      zend_newrelic_globals,
                      newrelic_globals,
                      nr_framework_dh)
+
+#ifdef ZTS
+STD_PHP_INI_ENTRY_EX(NR_PHP_FRANKENPHP_INI_WORKER_MODE,
+                     "auto",
+                     NR_PHP_SYSTEM,
+                     nr_frankenphp_worker_mode_mh,
+                     ini.frankenphp_worker_mode,
+                     zend_newrelic_globals,
+                     newrelic_globals,
+                     0)
+#endif /* ZTS */
 
 /* DEPRECATED */
 STD_PHP_INI_ENTRY_EX("newrelic.cross_application_tracer.enabled",

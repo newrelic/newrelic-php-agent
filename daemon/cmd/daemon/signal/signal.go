@@ -60,16 +60,26 @@ func ListenForWorker(timeout time.Duration) <-chan WorkerState {
 	// Spawn a goroutine to receive either the signal or timeout: whatever
 	// happens first wins.
 	go func() {
+		var state WorkerState
 		select {
 		case <-signalChan:
-			readyChan <- WorkerReady
+			state = WorkerReady
 
 		case <-timer.C:
-			readyChan <- WorkerTimeout
+			state = WorkerTimeout
 		}
 
+		// Stop relaying the signal before reporting. os/signal sends on
+		// signalChan for as long as it is registered, so closing it then
+		// would make a late signal panic the process. Once stopped, a late
+		// signal is dropped: the Go runtime keeps its handler installed,
+		// and for SIGUSR1 it only relays to channels, so with none
+		// registered it ignores the signal rather than exiting.
+		signal.Stop(signalChan)
+		timer.Stop()
+
+		readyChan <- state
 		close(readyChan)
-		close(signalChan)
 	}()
 
 	return readyChan

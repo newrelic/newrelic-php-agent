@@ -77,6 +77,7 @@
 static zend_observer_fcall_handlers nr_php_fcall_register_handlers(
     zend_execute_data* execute_data) {
   zend_observer_fcall_handlers handlers = {NULL, NULL};
+  nruserfn_t* wr = NULL;
   if (NULL == execute_data) {
     return handlers;
   }
@@ -125,22 +126,37 @@ static zend_observer_fcall_handlers nr_php_fcall_register_handlers(
     return handlers;
   }
 
-  if (!ZEND_OP_ARRAY_EXTENSION(
-          NR_OP_ARRAY, NR_PHP_PROCESS_GLOBALS(op_array_extension_handle))) {
+  // clang-format off
+  wr = ZEND_OP_ARRAY_EXTENSION(NR_OP_ARRAY, NR_PHP_PROCESS_GLOBALS(op_array_extension_handle));
+  if (NULL == wr) {
     zend_string* func_name = NR_OP_ARRAY->function_name;
-    zend_string* scope_name
-        = OP_ARRAY_IS_A_METHOD(NR_OP_ARRAY) ? NR_OP_ARRAY->scope->name : NULL;
-    nruserfn_t* wr
-        = nr_php_user_instrument_wraprec_hashmap_get(func_name, scope_name);
-    // store the wraprec in the op_array extension for the duration of the
-    // request for later lookup
-    ZEND_OP_ARRAY_EXTENSION(NR_OP_ARRAY,
-                            NR_PHP_PROCESS_GLOBALS(op_array_extension_handle)) = wr;
+    zend_string* scope_name = OP_ARRAY_IS_A_METHOD(NR_OP_ARRAY) ? NR_OP_ARRAY->scope->name : NULL;
+    wr = nr_php_user_instrument_wraprec_hashmap_get(func_name, scope_name);
+    // store the wraprec in the op_array extension for the duration of the request for later lookup
+    ZEND_OP_ARRAY_EXTENSION(NR_OP_ARRAY, NR_PHP_PROCESS_GLOBALS(op_array_extension_handle)) = wr;
+  } else if (NR_USERFN_T_MAGIC == wr->magic) {
+    if (nrl_should_print(NRL_VERBOSEDEBUG, NRL_INSTRUMENT)) {
+      nrl_verbosedebug(NRL_INSTRUMENT, "%s - wraprec already installed", __func__);
+    }
+  } else {
+    if (nrl_should_print(NRL_VERBOSEDEBUG, NRL_INSTRUMENT)) {
+      nrl_verbosedebug(NRL_INSTRUMENT, "%s - wraprec is invalid", __func__);
+    }
+    wr = NULL;
   }
 
+  // use default handlers for all user functions
   handlers.begin = nr_php_observer_fcall_begin;
   handlers.end = nr_php_observer_fcall_end;
+
+  // override default handlers with wraprec's custom handlers - all or nothing,
+  // because the default begin and end handlers work as a pair
+  if (NULL != wr && NULL != wr->fcall_handlers.begin && NULL != wr->fcall_handlers.end) {
+    handlers.begin = wr->fcall_handlers.begin;
+    handlers.end = wr->fcall_handlers.end;
+  }
   return handlers;
+  // clang-format on
 }
 
 #if ZEND_MODULE_API_NO > ZEND_8_0_X_API_NO /* PHP8.1+ */
@@ -288,14 +304,16 @@ static inline void nr_fiber_set_contexts(zend_fiber_context* zfc) {
     NRPRG_SHARED(fiber_context_string)[0] = '\0';
     if (nrlikely(NULL != txn)) {
       txn->current_async_context = 0;
+      txn->current_php_context_idx = 0;
     }
   } else {
     snprintf(NRPRG_SHARED(fiber_context_string),
              sizeof(NRPRG_SHARED(fiber_context_string)), "%p", zfc);
     NRPRG_SHARED(current_php_context) = NRPRG_SHARED(fiber_context_string);
     if (nrlikely(NULL != txn)) {
-      txn->current_async_context = nr_string_add(
+      txn->current_php_context_idx = nr_string_add(
           txn->trace_strings, NRPRG_SHARED(current_php_context));
+      txn->current_async_context = txn->current_php_context_idx;
     }
   }
 }
@@ -363,8 +381,7 @@ static inline void nr_fiber_handle_fiber_suspend(zend_fiber_context* zfc) {
     }
     if (NULL == zfc_fiber->caller) {
       /* This fiber has suspended itself.*/
-      fiber_segment = nr_txn_get_current_segment(
-          NRPRG(txn), NRPRG_SHARED(current_php_context));
+      fiber_segment = nr_php_txn_get_current_segment_php_context(NRPRG(txn));
 
       if (NULL != fiber_segment && 0 == fiber_segment->stop_time) {
         fiber_segment->stop_time = nr_txn_now_rel(NRPRG(txn));
@@ -408,8 +425,7 @@ static inline void nr_fiber_handle_suspend_time() {
 
   current_time = nr_txn_now_rel(NRPRG(txn));
 
-  fiber_segment = nr_txn_get_current_segment(NRPRG(txn),
-                                             NRPRG_SHARED(current_php_context));
+  fiber_segment = nr_php_txn_get_current_segment_php_context(NRPRG(txn));
 
   if (NULL == fiber_segment) {
     return; /* Valid case - ex: will happen if there was a txn stop. */
