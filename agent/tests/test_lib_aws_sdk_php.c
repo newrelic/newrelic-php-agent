@@ -1731,6 +1731,19 @@ static void test_nr_lib_aws_sdk_php_lambda_invoke_partitions() {
       "arn:aws:lambda:us-east-2:012345678901:function:my-function",
       "arn:aws:lambda:us-east-2:012345678901:function:my-function");
 
+  check_lambda_invoke_arn(
+      "arn:aws-iso:lambda:us-iso-east-1:012345678901:function:my-function",
+      "arn:aws-iso:lambda:us-iso-east-1:012345678901:function:my-function");
+  check_lambda_invoke_arn(
+      "arn:aws-iso-b:lambda:us-isob-east-1:012345678901:function:my-function",
+      "arn:aws-iso-b:lambda:us-isob-east-1:012345678901:function:my-function");
+  check_lambda_invoke_arn(
+      "arn:aws-iso-e:lambda:eu-isoe-west-1:012345678901:function:my-function",
+      "arn:aws-iso-e:lambda:eu-isoe-west-1:012345678901:function:my-function");
+  check_lambda_invoke_arn(
+      "arn:aws-iso-f:lambda:us-isof-south-1:012345678901:function:my-function",
+      "arn:aws-iso-f:lambda:us-isof-south-1:012345678901:function:my-function");
+
   /* A partition that is not a known one follows from the region instead. */
   check_lambda_invoke_arn(
       "arn:aws-foo:lambda:us-gov-west-1:012345678901:function:my-function",
