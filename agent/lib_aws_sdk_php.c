@@ -17,6 +17,10 @@
 #include "lib_aws_sdk_php.h"
 
 #define PHP_PACKAGE_NAME "aws/aws-sdk-php"
+
+#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP8.1+ */
+/* Service instrumentation only supported above PHP 8.1+*/
+
 /*
  * The partition and region groups accept every partition's regions, see
  * nr_aws_partitions below. The eusc-de region has a four letter prefix.
@@ -28,9 +32,6 @@
   "(function:)?"                                                            \
   "(?<functionName>[a-zA-Z0-9-\\.]+)"                                       \
   "(:(?<qualifier>\\$LATEST|[a-zA-Z0-9-]+))?"
-
-#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP8.1+ */
-/* Service instrumentation only supported above PHP 8.1+*/
 
 /*
  * The AWS partitions. A region belongs to the partition whose prefix it starts
