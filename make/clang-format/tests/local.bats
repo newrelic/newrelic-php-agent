@@ -40,12 +40,15 @@ conforming() {
 @test "check from a subdirectory" {
   make_repo
   pr_write src/new.c "$MISFORMATTED"
-  cd src
+  # A directory that does not contain the change: git pathspecs are relative to it, unless the script leaves it.
+  mkdir docs
+  cd docs
 
   run_local check dev
 
   [ "$status" -eq 1 ]
   output_has 'diff --git a/src/new.c'
+  output_has '  src/new.c'
 }
 
 @test "a missing base ref says how to fix it" {
@@ -62,6 +65,10 @@ conforming() {
   make_repo
   pr_write src/old.c "$MISFORMATTED"
   git branch -f dev pr
+  # dev moves on after the branch started, so the tip of dev is not the fork point.
+  git checkout -q dev
+  pr_write src/old.c 'int  g=2;'
+  git checkout -q pr
   pr_write src/new.c "$MISFORMATTED"
   # Only the stat data of the file changes, which git diff-files reports until the index is refreshed.
   touch -t 200001010000 src/new.c
