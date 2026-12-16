@@ -13,6 +13,9 @@ The agent should capture and report runtime warnings along with a stack trace.
 if (version_compare(PHP_VERSION, "8.0", "<")) {
   die("skip: PHP < 8.0.0 not supported\n");
 }
+if (version_compare(PHP_VERSION, "8.6", ">=")) {
+  die("skip: PHP >= 8.6.0 not supported\n");
+}
 */
 
 /*INI

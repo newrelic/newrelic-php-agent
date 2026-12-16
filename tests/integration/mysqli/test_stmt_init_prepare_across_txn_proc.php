@@ -14,6 +14,9 @@ require("skipif.inc");
 if (PHP_VERSION_ID < 80000) {
   die("skip: the SQL of a statement is kept across transactions from PHP 8.0\n");
 }
+if (version_compare(PHP_VERSION, "8.6", ">=")) {
+  die("skip: mysqli::stmt_init deprecated in 8.6+\n");
+}
 */
 
 /*INI

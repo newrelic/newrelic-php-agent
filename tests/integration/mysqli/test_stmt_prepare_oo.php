@@ -13,6 +13,9 @@ attributes.
 /*SKIPIF
 <?php
 require("skipif.inc");
+if (version_compare(PHP_VERSION, "8.6", ">=")) {
+  die("skip: mysqli::stmt_init deprecated in 8.6+\n");
+}
 */
 
 /*INI
