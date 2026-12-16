@@ -91,24 +91,12 @@ jobs:
         run: go vet -C ./php-agent/daemon ./...
         shell: bash
 
-  # Advisory for now (continue-on-error), like gofmt-check: checks that the C and header lines a pull request adds or
-  # changes follow .clang-format. Lines the pull request does not touch are not checked, so existing code that does not
-  # follow the style is no reason to fail. clang-format works on whole statements, so a changed line can also bring the
-  # unchanged lines of its statement into the check, and a file the pull request renames is checked in full.
-  # To stop being advisory, drop continue-on-error and make the check required once it has run on enough pull requests
-  # to show that it raises no false alarms.
-  #
-  # Pull requests only: the check needs the merge commit that the checkout of a pull request is, and a push has no base
-  # branch to compare against.
-  #
-  # clang-format comes from PyPI at the version pinned in .github/clang-format/requirements.txt (made by pip-compile
-  # from requirements.in, with hashes), not from the runner image: the image's clang-format versions change when GitHub
-  # updates it, and a different version can change what counts as a violation. The job cannot write to the repository
-  # (permissions: {} at the top of this file) and does not keep the checkout's credentials (persist-credentials: false).
-  #
-  # With continue-on-error the job is green on the pull request even when a step failed, and only a violation writes a
-  # job summary. So the last step writes a "could not run" note to the summary when any step failed for another reason,
-  # and a check that did not run is not mistaken for one that passed.
+  # Advisory (continue-on-error), like gofmt-check: checks that the C and header lines a pull request adds or
+  # changes follow .clang-format. Drop continue-on-error and make it required once it has run on enough pull
+  # requests to show that it raises no false alarms.
+  # Pull requests only: it diffs the merge commit of the pull request against its first parent.
+  # clang-format comes from PyPI at the version pinned in .github/clang-format/requirements.txt, not from the
+  # runner image, whose versions change when GitHub updates it.
   clang-format-check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -125,10 +113,7 @@ jobs:
           path: php-agent
           fetch-depth: 2
           persist-credentials: false
-      # Guards against later edits to the checkout above (a ref: of the pull request head, a smaller fetch-depth).
-      # Without a second parent HEAD^1 is not the base branch tip, and the check below would look at the wrong lines. A
-      # shallow checkout at depth 1 hides the parents of a merge commit, so HEAD^2 does not resolve there either. This
-      # only catches those edits: it cannot tell that HEAD^1 really is the base branch tip.
+      # HEAD^1 is the base branch tip only when HEAD is the merge commit: catches a later ref: or smaller fetch-depth.
       - name: Check that HEAD has a second parent
         id: guard
         working-directory: php-agent
@@ -142,8 +127,7 @@ jobs:
           fi
       # requirements.txt has the hashes of every file PyPI published for the pinned version when requirements.txt was
       # generated, so a file that changes on PyPI after that fails the install instead of running here. --only-binary
-      # makes a runner that has no matching wheel fail, instead of building clang-format from a source distribution. The
-      # runner image is printed because Python and pip come from it, even though clang-format does not.
+      # makes a runner that has no matching wheel fail, instead of building clang-format from a source distribution.
       - name: Install clang-format
         id: install
         working-directory: php-agent
@@ -153,21 +137,11 @@ jobs:
           "$RUNNER_TEMP/clang-format-venv/bin/pip" install --quiet --disable-pip-version-check \
             --only-binary=:all: --require-hashes -r .github/clang-format/requirements.txt
           "$RUNNER_TEMP/clang-format-venv/bin/clang-format" --version
-      # git-clang-format formats the file contents of HEAD (HEAD^1 only tells it which lines changed), but clang-format
-      # looks for .clang-format in the working tree, which is HEAD here. --binary is given so it cannot fall back to a
-      # clang-format from the image. --style=file:.clang-format makes a missing .clang-format an error (status 2): left
-      # out, clang-format falls back to LLVM style without a word and the check judges by the wrong rules. axiom/vendor
-      # is third-party code we do not format.
-      #
-      # Exit status: 0 nothing to change, 1 changes wanted, 2 or more the tool failed. An uncaught Python error in
-      # git-clang-format exits 1 as well, so status 1 without a diff is treated as the tool failing.
-      #
-      # Status 0 can also mean that git-clang-format skipped every file ("no modified files to format"): a
-      # .clang-format-ignore does that, and so does an --extensions list that no longer matches the files. It also skips
-      # file names that git quotes (non-ASCII ones, or ones with a double quote) without a word. So the files that the
-      # pull request adds lines to are listed without git-clang-format, and the check fails when git-clang-format
-      # skipped everything although that list is not empty. A change that only deletes lines is not in the list:
-      # git-clang-format has no line to check there and also says "no modified files to format".
+      # --binary: never use the image's clang-format. --style=file:.clang-format: a missing .clang-format is an error
+      # (status 2), not a silent fall back to LLVM style. axiom/vendor is third-party code we do not format.
+      # Status 1 without a diff is a crash (an uncaught Python error exits 1). Status 0 with "no modified files to
+      # format" while the pull request adds C or header lines means git-clang-format skipped every file
+      # (.clang-format-ignore, --extensions, file names git quotes): also a failure.
       - name: Check the lines the pull request changes
         id: check
         working-directory: php-agent
@@ -260,9 +234,10 @@ jobs:
               cannot_run "git-clang-format failed with exit status $status" "$status"
               ;;
           esac
-      # The last step of the job: see the comment above the job. A violation has written its own summary and left the
-      # marker file. For any other failure the reason comes from the file that the guard and check steps leave, or else
-      # from which step failed. Not covered: the job being cancelled or timing out.
+      # With continue-on-error the job is green even when a step failed, and only a violation writes a job summary,
+      # so this step says in the summary when the check could not run. A violation leaves a marker file and needs no
+      # report; for other failures the reason comes from the file the guard and check steps leave, or else from which
+      # step failed. Not covered: the job being cancelled or timing out.
       - name: Report that the check could not run
         if: failure()
         env:
