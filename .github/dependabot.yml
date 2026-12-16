@@ -29,8 +29,9 @@ updates:
     commit-message:
       prefix: "ci(release-data):"
   # The clang-format of the clang-format-check job. A new version can change what counts as a violation, yet its bump
-  # pull request changes no C file, so the job passes on it without testing anything. Before merging one, run the new
-  # version over recently merged changes.
+  # pull request changes no C file, so the job passes on it without checking any formatting. Before merging one, run
+  # git-clang-format --diff <merge>^1 <merge> with the new version over a few recent merge commits. The recipe in the
+  # summary of the clang-format-check job (see test-agent.yml) shows how to install it.
   - package-ecosystem: "pip"
     directory: "/.github/clang-format"
     schedule:
