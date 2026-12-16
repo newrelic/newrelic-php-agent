@@ -1,0 +1,6 @@
+# The only dependency of the clang-format-check job in .github/workflows/test-agent.yml.
+# Regenerate .github/clang-format/requirements.txt, which carries the hashes, after changing this file:
+#   pip-compile --generate-hashes --strip-extras \
+#     --output-file=.github/clang-format/requirements.txt .github/clang-format/requirements.in
+# This file is also the source of truth for the clang-format version contributors should use: STYLEGUIDE.md points here.
+clang-format==23.1.5

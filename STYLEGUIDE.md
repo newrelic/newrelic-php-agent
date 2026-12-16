@@ -131,9 +131,11 @@ _"This does not contain everything, but what it contains is true"._
    newrelic_custom_event_t* newrelic_create_custom_event(const char* event_type);
    ```
 
-0. Format code with
-   [clang-format 3.8](https://releases.llvm.org/3.8.0/tools/clang/docs/ClangFormat.html) 
-   or later using our [style configuration file](.clang-format).
+0. Format code with clang-format using our
+   [style configuration file](.clang-format). Use the clang-format version
+   pinned in [.github/clang-format/requirements.in](.github/clang-format/requirements.in),
+   which is the version CI checks pull requests with. Other versions can format
+   some code differently.
 
 0. Disregard directives from this list when other approaches are more
    beneficial to the overall goal. Do not blindly follow rules.

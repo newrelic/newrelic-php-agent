@@ -91,6 +91,88 @@ jobs:
         run: go vet -C ./php-agent/daemon ./...
         shell: bash
 
+  # Advisory for now (continue-on-error), like gofmt-check: checks that the C and header lines a pull request adds or
+  # changes follow .clang-format. Lines the pull request does not touch are not checked, so existing code that does not
+  # follow the style is no reason to fail. clang-format works on whole statements, so a changed line can also bring the
+  # unchanged lines of its statement into the check.
+  #
+  # clang-format comes from PyPI at the version pinned in .github/clang-format/requirements.txt (made by pip-compile
+  # from requirements.in, with hashes), not from the runner image: the image's clang-format versions change when GitHub
+  # updates it, and a different version can change what counts as a violation. This job has no secrets.
+  clang-format-check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      # The checkout of a pull request is its merge with the base branch: HEAD is the merge commit and HEAD^1 is the
+      # base branch tip it was merged onto, so HEAD^1..HEAD is what the pull request changes. Depth 2 fetches both
+      # parents.
+      - name: Checkout newrelic-php-agent code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
+        with:
+          path: php-agent
+          fetch-depth: 2
+          persist-credentials: false
+      # requirements.txt has the hashes of every file published for the pinned version, so a changed file on PyPI fails
+      # the install instead of running here. --only-binary keeps pip from ever building a source distribution.
+      - name: Install clang-format
+        working-directory: php-agent
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clang-format-venv"
+          "$RUNNER_TEMP/clang-format-venv/bin/pip" install --quiet --only-binary=:all: --require-hashes -r .github/clang-format/requirements.txt
+          "$RUNNER_TEMP/clang-format-venv/bin/clang-format" --version
+      # Soft launch only: remove this step once the runner image and the base commit have been seen on real pull requests.
+      - name: Show the runner image and the base commit
+        working-directory: php-agent
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          echo "HEAD^1:       $(git rev-parse HEAD^1)"
+          echo "base.sha:     $BASE_SHA"
+      # git-clang-format reads both commits, so the working tree does not matter. --binary is given so it cannot fall
+      # back to a clang-format from the image. Exit status: 0 nothing to change, 1 changes wanted, 2 or more the tool failed.
+      - name: Check the lines the pull request changes
+        working-directory: php-agent
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          bin="$RUNNER_TEMP/clang-format-venv/bin"
+          wanted="$RUNNER_TEMP/clang-format.diff"
+          status=0
+          "$bin/git-clang-format" --binary "$bin/clang-format" --extensions c,h --diff HEAD^1 HEAD -- ':!axiom/vendor' > "$wanted" || status=$?
+          cat "$wanted"
+          case "$status" in
+            0)
+              echo "The lines this pull request changes follow .clang-format."
+              ;;
+            1)
+              pin="$(grep -m1 '^clang-format==' .github/clang-format/requirements.in)"
+              {
+                echo '### The lines this pull request changes do not follow `.clang-format`'
+                echo
+                echo 'clang-format wants these changes. Only the lines the pull request adds or changes are checked.'
+                echo
+                echo '```diff'
+                cat "$wanted"
+                echo '```'
+                echo
+                echo 'To fix them, install the version CI uses and format the lines your branch changes:'
+                echo
+                echo '```sh'
+                echo "pip install $pin"
+                echo "git clang-format --extensions c,h \"\$(git merge-base origin/$BASE_REF HEAD)\""
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+              ;;
+            *)
+              echo "::error::git-clang-format failed with exit status $status"
+              exit "$status"
+              ;;
+          esac
+
   daemon-unit-tests-amd64:
     runs-on: ubuntu-latest
     env:

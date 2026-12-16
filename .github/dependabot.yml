@@ -28,3 +28,18 @@ updates:
       interval: "monthly"
     commit-message:
       prefix: "ci(release-data):"
+  - package-ecosystem: "pip"
+    directory: "/.github/clang-format"
+    schedule:
+      interval: "monthly"
+    target-branch: "dev"
+    commit-message:
+      prefix: "ci(clang-format):"
+    # Wait a week before offering a new release, so a compromised release is likely to be pulled before it is proposed.
+    cooldown:
+      default-days: 7
+    # A new major version of clang-format can change what counts as a violation, so moving to one is a decision, not an
+    # automatic bump.
+    ignore:
+      - dependency-name: "clang-format"
+        update-types: ["version-update:semver-major"]
