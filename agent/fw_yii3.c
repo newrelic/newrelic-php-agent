@@ -21,13 +21,21 @@
  */
 #define PHP_PACKAGE_NAME "yiisoft/yii-runner"
 
-void nr_yii3_name_transaction_from_matched_route(bool ok_to_overwrite, NR_EXECUTE_PROTO TSRMLS_DC) {
+/*
+ * Names the transaction after a successful route has been matched.
+ * The transaction is named after the route name, which can be different
+ * from the route path.
+ */
+NR_PHP_WRAPPER(nr_yii3_matching_route_success) {
   char* transaction_name = NULL;
   zval* route_zval = NULL;
   zval* route_name = NULL;
   zval* route_data_arg = NULL;
   int name_len;
-  nr_txn_assignment_t overwrite_type = ok_to_overwrite ? NR_OK_TO_OVERWRITE : NR_NOT_OK_TO_OVERWRITE;
+
+  NR_UNUSED_SPECIALFN;
+  (void)wraprec;
+  NR_PHP_WRAPPER_REQUIRE_FRAMEWORK(NR_FW_YII3);
 
   route_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS TSRMLS_CC);
   if (nr_php_is_zval_valid_object(route_zval)) {
@@ -40,7 +48,7 @@ void nr_yii3_name_transaction_from_matched_route(bool ok_to_overwrite, NR_EXECUT
       name_len = Z_STRLEN_P(route_name);
       transaction_name = nr_strndup(Z_STRVAL_P(route_name), name_len);
       nr_txn_set_path("Yii3", NRPRG(txn), transaction_name, NR_PATH_TYPE_ACTION,
-                      overwrite_type);
+                      NR_NOT_OK_TO_OVERWRITE);
     }
 
     nr_php_zval_free(&route_name);
@@ -50,25 +58,43 @@ void nr_yii3_name_transaction_from_matched_route(bool ok_to_overwrite, NR_EXECUT
   nr_php_arg_release(&route_zval);
   nr_free(transaction_name);
 }
-/*
- * Yii3: we intercept RouteCollection::getRoute to name the transaction
- * after the route.
- */
-NR_PHP_WRAPPER(nr_yii3_matching_route_success) {
-  NR_UNUSED_SPECIALFN;
-  (void)wraprec;
-  NR_PHP_WRAPPER_REQUIRE_FRAMEWORK(NR_FW_YII3);
-
-  nr_yii3_name_transaction_from_matched_route(false, NR_EXECUTE_ORIG_ARGS);
-}
 NR_PHP_WRAPPER_END
 
-NR_PHP_WRAPPER(nr_yii3_matching_route_failure) {
+/*
+ * Names the transaction after the uri being set to the current route.
+ * This will not use the internal name for the route, but is necessary
+ * for routes that do not match a known route.
+ */
+NR_PHP_WRAPPER(nr_yii3_set_route_uri) {
+  char* transaction_name = NULL;
+  zval* uri_zval = NULL;
+  zval* route_name = NULL;
+  zval* route_data_arg = NULL;
+  int name_len;
+
   NR_UNUSED_SPECIALFN;
   (void)wraprec;
   NR_PHP_WRAPPER_REQUIRE_FRAMEWORK(NR_FW_YII3);
 
-  nr_yii3_name_transaction_from_matched_route(true, NR_EXECUTE_ORIG_ARGS);
+  uri_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS TSRMLS_CC);
+  if (nr_php_is_zval_valid_object(uri_zval)) {
+    
+    route_name = nr_php_call(uri_zval, "getPath");
+
+    if (nr_php_is_zval_non_empty_string(route_name)) {
+      name_len = Z_STRLEN_P(route_name);
+      transaction_name = nr_strndup(Z_STRVAL_P(route_name), name_len);
+      nr_txn_set_path("Yii3", NRPRG(txn), transaction_name, NR_PATH_TYPE_ACTION,
+                      NR_OK_TO_OVERWRITE);
+    }
+
+    nr_php_zval_free(&route_name);
+    nr_php_zval_free(&route_data_arg);
+  }
+
+end:
+  nr_php_zval_free(&uri_zval);
+  nr_free(transaction_name);
 }
 NR_PHP_WRAPPER_END
 
@@ -110,9 +136,23 @@ void nr_yii3_enable(TSRMLS_D) {
       NR_PSTR("Yiisoft\\Router\\MatchingResult::fromSuccess"),
       NULL, nr_yii3_matching_route_success, NULL);
 
+  nr_php_wrap_user_function_before_after_clean(
+      NR_PSTR("Yiisoft\\Router\\CurrentRoute::setUri"),
+      NULL, nr_yii3_set_route_uri, NULL);
+
   if (!NRINI(ignore_framework_error_exception_handler)) {
+    /*
+     * Wrap the deprecated error handler
+     */
     nr_php_wrap_user_function(
         NR_PSTR("Yiisoft\\ErrorHandler\\Factory\\"
+                "ThrowableResponseFactory::create"),
+        nr_yii3_error_handler_wrapper TSRMLS_CC);
+    /*
+     * Wrap the current error handler
+     */
+    nr_php_wrap_user_function(
+        NR_PSTR("Yiisoft\\ErrorHandler\\"
                 "ThrowableResponseFactory::create"),
         nr_yii3_error_handler_wrapper TSRMLS_CC);
   }
