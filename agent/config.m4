@@ -128,14 +128,14 @@ if test "$PHP_NEWRELIC" = "yes"; then
     dnl issue with runtime dependency on libpcre2 shared object that is hard to
     dnl satisfy universally because different Linux distributions use different
     dnl name of the shared object: libpcre2-8.so.
-    PCRE_LIBLINE="-L$PHP_PCRE -l:libpcre2-8.a"
+    PCRE_LIBLINE="-L$PHP_PCRE/lib -l:libpcre2-8.a"
     PCRE_LIBRARY=pcre2-8
   else
     dnl When casually building from source and not enforcing static linking,
     dnl through PCRE_STATIC=yes environmental variable, let the linker decide
     dnl what version of libpcre2 to link to. This is allowed because usually
     dnl when building from source, build platform = runtime platform.
-    PCRE_LIBLINE="-L$PHP_PCRE -lpcre2-8"
+    PCRE_LIBLINE="-L$PHP_PCRE/lib -lpcre2-8"
     PCRE_LIBRARY=pcre2-8
   fi
 
