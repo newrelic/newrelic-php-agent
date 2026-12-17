@@ -150,11 +150,12 @@ jobs:
             echo 'This says nothing about the formatting of the pull request.'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Not advisory: it tests the scripts, not the formatting of the pull request, so a PyPI or GitHub outage or a runner
-  # image update can turn it red on any pull request that changes a file outside release-data/ (see paths-ignore).
+  # Advisory (continue-on-error), like clang-format-check: it tests the scripts, but needs PyPI and GitHub, so an
+  # outage can turn it red on any pull request.
   clang-format-scripts:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    continue-on-error: true
     timeout-minutes: 10
     steps:
       - name: Checkout newrelic-php-agent code
