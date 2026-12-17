@@ -156,7 +156,8 @@ jobs:
             echo 'This says nothing about the formatting of the pull request.'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Runs the clang-format script tests on every pull request, including a Dependabot bump of clang-format.
+  # Not advisory: it tests the scripts, not the formatting of the pull request, so a PyPI or GitHub outage or a runner
+  # image update can turn it red on any pull request that changes a file outside release-data/ (see paths-ignore).
   clang-format-scripts:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

@@ -11,10 +11,12 @@
 #        changed-lines.sh fix <ref>             the same lines, reformatted in the working tree
 #
 # check exits 0 when no C or header line was added or the added lines follow .clang-format, 1 when they do not (the
-# diff clang-format wants is on stdout), and 2 when the check could not run. fix exits 0 when it formatted the lines or
-# found them formatted, and 2 when it could not run, which includes git-clang-format refusing files with unstaged
-# changes. Both exit 2 when git-clang-format skips a file with added lines, check even when another file has
-# violations. It skips names that git quotes (with " or \), files that .clang-format-ignore matches, and symlinks.
+# diff clang-format wants is on stdout), and 2 when the check could not run, which includes GIT_EXTERNAL_DIFF or
+# diff.external being set while C or header lines were added. fix exits 0 when it formatted the lines or found them
+# formatted, and 2 when it could not run, which includes git-clang-format refusing files with unstaged changes. Both
+# exit 2 when git-clang-format skips a file with added lines, check even when another file has violations. It skips
+# names that git quotes (with ", \ or a control character such as tab or newline), files that .clang-format-ignore
+# matches, and symlinks.
 #
 # With GITHUB_STEP_SUMMARY set, it appends the report, or why the check could not run, to that file, then touches
 # $CLANG_FORMAT_REPORTED if that is set. GITHUB_BASE_REF names the base branch in the report (default dev), and
@@ -159,8 +161,10 @@ refuse_external_diff() {
     cannot_run "$message git-clang-format: unset GIT_EXTERNAL_DIFF"
   fi
   if external="$(git config --get diff.external)" && [ -n "$external" ]; then
-    message="diff.external is set, so git diff would run $external instead of printing the diff of git-clang-format:"
-    cannot_run "$message unset it (git config --unset diff.external, with --global if your global config sets it)"
+    message="diff.external is set, so git diff would run $external instead of printing the diff of git-clang-format."
+    message="$message make clang-format runs no git diff, so the setting does not affect it;"
+    message="$message git config --show-origin diff.external shows where it is set"
+    cannot_run "$message"
   fi
 }
 
@@ -171,7 +175,11 @@ refuse_external_diff() {
 check() {
   local changed="$1" status=0 reason
   shift
-  refuse_external_diff
+  # With no added C or header line, git-clang-format 23.1.5 finds nothing to format and runs no git diff (as read in its
+  # source; other versions were not read), so a diff driver does not matter.
+  if [ -n "$changed" ]; then
+    refuse_external_diff
+  fi
   git_clang_format --diff "$@" > "$wanted" || status=$?
   cat "$wanted"
   if [ "$status" -eq 1 ] && ! grep -q '^diff --git ' "$wanted"; then

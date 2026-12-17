@@ -30,5 +30,6 @@ clang-format: $(CLANG_FORMAT_VENV)/.installed
 clang-format-check: $(CLANG_FORMAT_VENV)/.installed
 	CLANG_FORMAT_VENV=$(abspath $(CLANG_FORMAT_VENV)) $(CLANG_FORMAT_DIR)/changed-lines.sh check $(CLANG_FORMAT_BASE)
 
+# Needs bats 1.5 or later (local.bats uses run --separate-stderr); CI installs v1.13.0.
 clang-format-tests: $(CLANG_FORMAT_VENV)/.installed
 	CLANG_FORMAT_VENV=$(abspath $(CLANG_FORMAT_VENV)) $(BATS) $(CLANG_FORMAT_DIR)/tests

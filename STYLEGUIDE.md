@@ -139,8 +139,8 @@ _"This does not contain everything, but what it contains is true"._
    that version into `bin/clang-format-venv` in this worktree (a few seconds). Neither
    target sees an untracked file, so `git add` a new file first: `make clang-format` leaves
    an untracked misformatted file alone and exits 0. Run them on the host, not in
-   `make dev-shell`: the devenv image has no `python3-venv` (read in the image on
-   2026-12-16, not rebuilt), so it cannot create the virtual environment.
+   `make dev-shell`: the devenv image ([files/Dockerfile](files/Dockerfile)) installs no
+   `python3-venv`, so the virtual environment cannot be created there.
    Other clang-format versions can format some code differently.
 
 0. Disregard directives from this list when other approaches are more

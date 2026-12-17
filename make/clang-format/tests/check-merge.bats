@@ -267,6 +267,18 @@ EOF
   output_has 'GIT_EXTERNAL_DIFF'
 }
 
+@test "an external diff driver in GIT_EXTERNAL_DIFF does not matter when no C or header line changed" {
+  make_repo
+  pr_write README.md 'text'
+  merge_pr
+  export GIT_EXTERNAL_DIFF=true
+
+  run_check_merge
+
+  [ "$status" -eq 0 ]
+  output_has 'nothing to check'
+}
+
 @test "a non-conforming file with a space in its name is reported" {
   make_repo
   pr_write 'src/a b.c' "$MISFORMATTED"

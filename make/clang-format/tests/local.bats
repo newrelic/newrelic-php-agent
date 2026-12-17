@@ -65,6 +65,19 @@ setup_file() {
 
   [ "$status" -eq 2 ]
   output_has 'diff.external is set'
+  output_has 'make clang-format runs no git diff, so the setting does not affect it'
+  output_has 'git config --show-origin diff.external'
+}
+
+@test "check: an external diff driver in the git config does not matter when no C or header line changed" {
+  make_repo
+  git config diff.external true
+  pr_write README.md 'text'
+
+  run_local check dev
+
+  [ "$status" -eq 0 ]
+  output_has 'nothing to check'
 }
 
 # --separate-stderr: the diff is on stdout, so the messages are not.
