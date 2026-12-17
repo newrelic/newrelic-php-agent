@@ -426,6 +426,7 @@ static void test_curl_remove_unfinished_handle(void) {
 static void test_curl_multi_close(void) {
   zval* mh;
   size_t ended_before;
+  int context_before;
 
   tlib_php_request_start();
 
@@ -433,9 +434,15 @@ static void test_curl_multi_close(void) {
   nr_php_curl_multi_exec_pre(mh);
   ended_before = NRPRG(txn)->segment_count;
 
+  /* The closing code runs in the async context of the multi segment. */
+  context_before = nr_php_curl_multi_md_get_segment(mh)->async_context;
+  NRTXN(current_async_context) = context_before;
+
   nr_php_curl_multi_close(mh);
   tlib_pass_if_size_t_equal("closing the multi handle ends its multi segment",
                             ended_before + 1, NRPRG(txn)->segment_count);
+  tlib_pass_if_int_equal("closing the multi handle keeps the async context",
+                         context_before, NRTXN(current_async_context));
 
   /* The application can call curl_multi_close() again on the same resource. */
   nr_php_curl_multi_close(mh);
