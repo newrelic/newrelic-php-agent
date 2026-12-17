@@ -10,12 +10,6 @@ setup_file() {
   setup_file_venv
 }
 
-stub_venv() {
-  stub="$BATS_TEST_TMPDIR/stub-venv"
-  mkdir -p "$stub/bin"
-  CLANG_FORMAT_VENV="$stub"
-}
-
 @test "no C or header file changed" {
   make_repo
   pr_write README 'hello'
@@ -41,15 +35,13 @@ stub_venv() {
 
 @test "conforming C lines" {
   make_repo
-  conforming="$(echo "$MISFORMATTED" |
-    "$CLANG_FORMAT_VENV/bin/clang-format" --style=file:.clang-format --assume-filename=src/new.c)"
-  pr_write src/new.c "$conforming"
+  pr_write src/new.c "$(conforming)"
   merge_pr
 
   run_check_merge
 
   [ "$status" -eq 0 ]
-  output_has 'follow .clang-format'
+  output_has 'The changed lines follow .clang-format.'
 }
 
 @test "non-conforming C lines" {
@@ -118,6 +110,38 @@ stub_venv() {
   summary_has 'checked no file'
 }
 
+# Without --extensions c,h, git-clang-format also formats json and proto files, and .clang-format (Language: Cpp) is
+# unsuitable for them: it exits 2.
+@test "json and proto files in the merge are neither checked nor listed" {
+  make_repo
+  pr_write src/ok.c "$(conforming)"
+  pr_write src/data.json '{"a":1,
+"b":   [1,2]}'
+  pr_write src/api.proto 'syntax = "proto3";
+message  M{int32 a=1;}'
+  merge_pr
+
+  run_check_merge
+
+  [ "$status" -eq 0 ]
+  output_has 'The changed lines follow .clang-format.'
+  output_has '  src/ok.c'
+  output_lacks 'json'
+  output_lacks 'proto'
+}
+
+@test "a non-conforming header is reported" {
+  make_repo
+  pr_write src/new.h "$MISFORMATTED"
+  merge_pr
+
+  run_check_merge
+
+  [ "$status" -eq 1 ]
+  output_has 'diff --git a/src/new.h'
+  output_has '  src/new.h'
+}
+
 @test "a non-conforming file with a non-ASCII name is reported, also with core.quotePath=true" {
   make_repo
   git config core.quotePath true
@@ -139,7 +163,7 @@ stub_venv() {
   run_check_merge
 
   [ "$status" -eq 0 ]
-  output_has 'follow .clang-format'
+  output_has 'The changed lines follow .clang-format.'
 }
 
 @test "a file whose name git quotes is not checked, so the check cannot complete" {
@@ -304,6 +328,7 @@ EOF
 
   [ "$status" -eq 1 ]
   grep -qx '`````diff' "$BATS_TEST_TMPDIR/summary.md"
+  grep -qx '`````' "$BATS_TEST_TMPDIR/summary.md"
 }
 
 @test "no summary without GITHUB_STEP_SUMMARY" {
@@ -320,6 +345,43 @@ EOF
   [ ! -e "$BATS_TEST_TMPDIR/reported" ]
 }
 
+# set -e alone would exit with 1, the status for violations, when the redirection to the summary fails.
+@test "a summary that cannot be written exits 2, not 1" {
+  make_repo
+  pr_write src/new.c "$MISFORMATTED"
+  merge_pr
+  export GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/no-such-dir/summary.md"
+  export CLANG_FORMAT_REPORTED="$BATS_TEST_TMPDIR/reported"
+
+  run "$SCRIPTS/changed-lines.sh" check --merge HEAD
+
+  [ "$status" -eq 2 ]
+  [ ! -e "$BATS_TEST_TMPDIR/reported" ]
+}
+
+@test "GITHUB_ACTIONS=true annotates violations with ::warning::" {
+  make_repo
+  pr_write src/new.c "$MISFORMATTED"
+  merge_pr
+  export GITHUB_ACTIONS=true
+
+  run_check_merge
+
+  [ "$status" -eq 1 ]
+  output_has '::warning::The changed lines do not follow .clang-format; see the job summary'
+}
+
+@test "GITHUB_ACTIONS=true annotates a check that could not run with ::error::" {
+  make_repo
+  pr_write src/new.c "$MISFORMATTED"
+  export GITHUB_ACTIONS=true
+
+  run_check_merge
+
+  [ "$status" -eq 2 ]
+  output_has '::error::HEAD has no second parent'
+}
+
 @test "repo config color.ui=always, diff.renames=true and diff.noprefix=true do not change the result" {
   make_repo
   git config color.ui always
@@ -334,6 +396,20 @@ EOF
   output_has 'diff --git a/src/new.c'
 }
 
+# diff.context=0 leaves no context line around the changes in the diff.
+@test "git config that the caller passes in GIT_CONFIG_COUNT and GIT_CONFIG_KEY_0 is kept" {
+  make_repo
+  pr_write src/new.c "$(printf '%s\n\n%s\n' "$(conforming)" 'int  g=2;')"
+  merge_pr
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=diff.context GIT_CONFIG_VALUE_0=0
+
+  run_check_merge
+
+  [ "$status" -eq 1 ]
+  output_has 'diff --git a/src/new.c'
+  output_has '@@ -5 +5 @@'
+}
+
 @test "a venv that does not run here is reported" {
   make_repo
   pr_write src/new.c "$MISFORMATTED"
@@ -346,6 +422,22 @@ EOF
 
   [ "$status" -eq 2 ]
   output_has 'does not run on this machine'
+}
+
+# A clang-format that changes nothing: if git-clang-format ran it, the violation would look like conforming lines.
+@test "the clang-format on PATH is not used" {
+  make_repo
+  pr_write src/new.c "$MISFORMATTED"
+  merge_pr
+  mkdir "$BATS_TEST_TMPDIR/decoy"
+  printf '#!/bin/sh\ntouch "%s"\ncat\n' "$BATS_TEST_TMPDIR/decoy-used" > "$BATS_TEST_TMPDIR/decoy/clang-format"
+  chmod +x "$BATS_TEST_TMPDIR/decoy/clang-format"
+  export PATH="$BATS_TEST_TMPDIR/decoy:$PATH"
+
+  run_check_merge
+
+  [ "$status" -eq 1 ]
+  [ ! -e "$BATS_TEST_TMPDIR/decoy-used" ]
 }
 
 @test "outside a git work tree" {

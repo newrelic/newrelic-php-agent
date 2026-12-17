@@ -31,7 +31,8 @@ isolate_env() {
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
   export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
-  unset GITHUB_ACTIONS GITHUB_BASE_REF GIT_EXTERNAL_DIFF
+  unset GITHUB_ACTIONS GITHUB_BASE_REF
+  unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_EXTERNAL_DIFF
 }
 
 # A repository whose branch dev has a conforming src/base.c, with branch pr checked out.
@@ -72,11 +73,25 @@ output_has() {
   fi
 }
 
+output_lacks() {
+  if [[ "$output" == *"$1"* ]]; then
+    printf 'the output has "%s"; it is:\n%s\n' "$1" "$output" >&2
+    return 1
+  fi
+}
+
 summary_has() {
   if ! grep -qF -- "$1" "$BATS_TEST_TMPDIR/summary.md"; then
     echo "the summary lacks \"$1\"" >&2
     return 1
   fi
+}
+
+# A venv in $stub whose bin/ holds only what a test puts there. CLANG_FORMAT_VENV is changed for the rest of the test.
+stub_venv() {
+  stub="$BATS_TEST_TMPDIR/stub-venv"
+  mkdir -p "$stub/bin"
+  CLANG_FORMAT_VENV="$stub"
 }
 
 # unchecked_are <file>...: the output ends with the error that lists exactly these files as not checked.

@@ -4,6 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
+bats_require_minimum_version 1.5.0
 load helpers
 
 setup_file() {
@@ -28,7 +29,7 @@ setup_file() {
   run_local check dev
 
   [ "$status" -eq 0 ]
-  output_has 'follow .clang-format'
+  output_has 'The changed lines follow .clang-format.'
 }
 
 @test "check from a subdirectory" {
@@ -53,6 +54,47 @@ setup_file() {
 
   [ "$status" -eq 2 ]
   output_has 'cannot find no-such-ref: fetch it, or set CLANG_FORMAT_BASE'
+}
+
+@test "check: an external diff driver in the git config is refused" {
+  make_repo
+  git config diff.external true
+  pr_write src/new.c "$MISFORMATTED"
+
+  run_local check dev
+
+  [ "$status" -eq 2 ]
+  output_has 'diff.external is set'
+}
+
+# --separate-stderr: the diff is on stdout, so the messages are not.
+@test "check: without GITHUB_ACTIONS=true, warnings and errors are plain, on stderr" {
+  make_repo
+  pr_write src/new.c "$MISFORMATTED"
+
+  run --separate-stderr "$SCRIPTS/changed-lines.sh" check dev
+
+  [ "$status" -eq 1 ]
+  [ "$stderr" = 'warning: The changed lines do not follow .clang-format' ]
+  output_lacks 'warning'
+
+  run --separate-stderr "$SCRIPTS/changed-lines.sh" check no-such-ref
+
+  [ "$status" -eq 2 ]
+  [ "$stderr" = 'error: cannot find no-such-ref: fetch it, or set CLANG_FORMAT_BASE' ]
+  [ -z "$output" ]
+}
+
+@test "check: GITHUB_ACTIONS=false is not GitHub Actions" {
+  make_repo
+  pr_write src/new.c "$MISFORMATTED"
+  export GITHUB_ACTIONS=false
+
+  run --separate-stderr "$SCRIPTS/changed-lines.sh" check dev
+
+  [ "$status" -eq 1 ]
+  [ "$stderr" = 'warning: The changed lines do not follow .clang-format' ]
+  output_lacks '::'
 }
 
 @test "fix: reformats the lines the branch changes and nothing else" {
@@ -95,6 +137,44 @@ setup_file() {
 
   [ "$status" -eq 0 ]
   [ -z "$(git status --porcelain)" ]
+}
+
+@test "fix: no C or header file changed" {
+  make_repo
+  pr_write README 'hello'
+
+  run_local fix dev
+
+  [ "$status" -eq 0 ]
+  [ -z "$(git status --porcelain)" ]
+}
+
+@test "fix: files that git-clang-format skips make it exit 2" {
+  make_repo
+  pr_write .clang-format-ignore 'src/new.c'
+  pr_write src/new.c "$MISFORMATTED"
+
+  run_local fix dev
+
+  [ "$status" -eq 2 ]
+  output_has 'git-clang-format checked no file, yet C or header lines were added (listed above)'
+  [ "$(cat src/new.c)" = "$MISFORMATTED" ]
+}
+
+@test "fix: a git-clang-format that exits 1 without listing changed files has crashed" {
+  make_repo
+  pr_write src/new.c "$MISFORMATTED"
+  real="$CLANG_FORMAT_VENV"
+  stub_venv
+  printf '#!/bin/sh\nexit 1\n' > "$stub/bin/git-clang-format"
+  chmod +x "$stub/bin/git-clang-format"
+  ln -s "$real/bin/clang-format" "$stub/bin/clang-format"
+
+  run_local fix dev
+
+  [ "$status" -eq 2 ]
+  output_has 'git-clang-format exited with status 1 but listed no changed files; it probably crashed'
+  [ "$(cat src/new.c)" = "$MISFORMATTED" ]
 }
 
 @test "fix: formats with an external diff driver set, as it runs no git diff" {
