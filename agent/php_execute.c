@@ -340,6 +340,8 @@ const nr_framework_table_t all_frameworks[] = {
      NR_FW_YII1},
     {"Yii2", "yii2", NR_PSTR("yii2/baseyii.php"), 0, nr_yii2_enable,
      NR_FW_YII2},
+    {"Yii3", "yii3", NR_PSTR("yiisoft/config/src/Config.php"), 0, nr_yii3_enable,
+     NR_FW_YII3},
 };
 // clang-format: on
 const int num_all_frameworks
