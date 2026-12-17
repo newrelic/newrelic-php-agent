@@ -35,12 +35,12 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
 
 # grab PCRE source
 WORKDIR ${PCRE_SOURCE_DIR}
-RUN curl -L -f -o $PCRE_TARGET_FILE "$PCRE_SOURCE" || { echo "…" >&2; exit 1; }
+RUN curl -L -f -o $PCRE_TARGET_FILE "$PCRE_SOURCE" || { echo "pcre download failed" >&2; exit 1; }
 
 # verify source
 RUN openssl dgst -sha256 -r $PCRE_TARGET_FILE > /tmp/pcre-sha256 && \
   echo "${PCRE_SHA256}" >> /tmp/dist-sha256 && \
-  cmp -s /tmp/pcre-sha256 /tmp/dist-sha256 || { echo "…" >&2; exit 1; }
+  cmp -s /tmp/pcre-sha256 /tmp/dist-sha256 || { echo "sha256 for pcre source failed!" >&2; exit 1; }
 
 # extract
 RUN mkdir $PCRE_BUILD_DIR && bzip2 -dc "$PCRE_TARGET_FILE" | tar -C $PCRE_BUILD_DIR -xf-
