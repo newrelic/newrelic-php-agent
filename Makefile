@@ -443,6 +443,7 @@ endif
 # Extras
 #
 
+include make/clang-format.mk
 include make/release.mk
 
 test-services-start:
