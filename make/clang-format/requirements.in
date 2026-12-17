@@ -1,0 +1,4 @@
+# Regenerate requirements.txt, which carries the hashes, after changing this file (run from the repository root):
+#   pip-compile --generate-hashes --strip-extras \
+#     --output-file=make/clang-format/requirements.txt make/clang-format/requirements.in
+clang-format==23.1.5
