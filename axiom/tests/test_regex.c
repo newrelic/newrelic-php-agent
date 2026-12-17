@@ -407,19 +407,20 @@ static void test_regex_add_quoted_to_buffer(void) {
 }
 
 static void test_regex_jit_compile(void) {
-  const char* pattern = "^[0-9]+$";
-  int err_code = 0;
-  nr_regex_t* regex;
+  nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0);
 
-  regex = nr_regex_create(pattern, 0);
+  tlib_pass_if_not_null("regex", regex);
+  if (NULL == regex) {
+    return;
+  }
 
   /*
-   * Test : Don't allow JIT compiled PCRE
+   * Test : The pcre2 we build and ship is configured with --disable-jit, so it
+   * refuses JIT compilation. Against a JIT-enabled pcre2 (Homebrew, a distro's
+   * libpcre2-dev) this fails by design.
    */
-  err_code = pcre2_jit_compile(regex->code, PCRE2_JIT_COMPLETE);
-
-  tlib_pass_if_int_equal("jit not enabled", err_code,
-                         PCRE2_ERROR_JIT_BADOPTION);
+  tlib_pass_if_int_equal("jit not enabled", PCRE2_ERROR_JIT_BADOPTION,
+                         pcre2_jit_compile(regex->code, PCRE2_JIT_COMPLETE));
   nr_regex_destroy(&regex);
 }
 
