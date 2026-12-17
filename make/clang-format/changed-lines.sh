@@ -150,6 +150,20 @@ all_checked() {
   fi
 }
 
+# git-clang-format --diff prints its diff with git diff, which hands it to an external diff driver if one is set. No
+# GIT_CONFIG_* value turns diff.external off: an empty one makes git diff fail. fix prints no diff and does not refuse.
+refuse_external_diff() {
+  local message external
+  if [ -n "${GIT_EXTERNAL_DIFF:-}" ]; then
+    message="GIT_EXTERNAL_DIFF is set, so git diff would run $GIT_EXTERNAL_DIFF instead of printing the diff of"
+    cannot_run "$message git-clang-format: unset GIT_EXTERNAL_DIFF"
+  fi
+  if external="$(git config --get diff.external)" && [ -n "$external" ]; then
+    message="diff.external is set, so git diff would run $external instead of printing the diff of git-clang-format:"
+    cannot_run "$message unset it (git config --unset diff.external, with --global if your global config sets it)"
+  fi
+}
+
 # check <C and header files with added lines> <git-clang-format commits>...
 # Status 1 without a diff is a crash (an uncaught Python error exits 1). Status 0 with "no modified files to format"
 # while C or header lines were added means git-clang-format skipped every file. The second run, with -v, lists the
@@ -157,6 +171,7 @@ all_checked() {
 check() {
   local changed="$1" status=0 reason
   shift
+  refuse_external_diff
   git_clang_format --diff "$@" > "$wanted" || status=$?
   cat "$wanted"
   if [ "$status" -eq 1 ] && ! grep -q '^diff --git ' "$wanted"; then
@@ -180,7 +195,9 @@ check() {
       ;;
   esac
   if [ -n "$changed" ]; then
-    git_clang_format -v --diff "$@" > "$listing" || true
+    # Measured with a -v list of 40 files with 200-character names: the first 8170 bytes of the list reached the file
+    # before the diff that git diff writes, and the rest after it. With PYTHONUNBUFFERED=1 the list came whole, first.
+    PYTHONUNBUFFERED=1 git_clang_format -v --diff "$@" > "$listing" || true
     all_checked "$changed" "$listing"
   fi
   if [ "$status" -eq 0 ]; then
@@ -258,17 +275,6 @@ export "GIT_CONFIG_KEY_$n=color.diff" "GIT_CONFIG_VALUE_$n=never"
 export "GIT_CONFIG_KEY_$((n + 1))=diff.noprefix" "GIT_CONFIG_VALUE_$((n + 1))=false"
 export "GIT_CONFIG_KEY_$((n + 2))=core.quotePath" "GIT_CONFIG_VALUE_$((n + 2))=false"
 export GIT_CONFIG_COUNT="$((n + 3))"
-
-# git diff hands the diff to an external diff driver if one is set. No GIT_CONFIG_* value turns diff.external off: an
-# empty one makes git diff fail.
-if [ -n "${GIT_EXTERNAL_DIFF:-}" ]; then
-  message="GIT_EXTERNAL_DIFF is set, so git diff would run $GIT_EXTERNAL_DIFF instead of printing the diff of"
-  cannot_run "$message git-clang-format: unset GIT_EXTERNAL_DIFF"
-fi
-if external="$(git config --get diff.external)" && [ -n "$external" ]; then
-  message="diff.external is set, so git diff would run $external instead of printing the diff of git-clang-format:"
-  cannot_run "$message unset it (git config --unset diff.external, with --global if your global config sets it)"
-fi
 
 wanted="$(mktemp "${TMPDIR:-/tmp}/clang-format.XXXXXX")"
 listing="$(mktemp "${TMPDIR:-/tmp}/clang-format.XXXXXX")"

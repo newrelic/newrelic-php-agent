@@ -169,6 +169,23 @@ stub_venv() {
   unchecked_are '"src/a\"b.c"'
 }
 
+# The -v list of these files is over 8 KB, which reached the output of git-clang-format split around its diff.
+@test "violations in many files with long names are reported, and no file is taken for unchecked" {
+  make_repo
+  long="$(printf '%0200d' 0 | tr 0 n)"
+  for i in $(seq 1 40); do
+    printf '%s\n' "$MISFORMATTED" > "src/${long}_$i.c"
+  done
+  git add src
+  git commit -q -m 'write 40 files'
+  merge_pr
+
+  run_check_merge
+
+  [ "$status" -eq 1 ]
+  summary_has '### The lines this pull request changes do not follow'
+}
+
 # changed-lines.sh reads which files git-clang-format checked from this block of its -v output.
 @test "git-clang-format -v lists the files it checks under its heading, on stdout" {
   make_repo

@@ -97,6 +97,18 @@ setup_file() {
   [ -z "$(git status --porcelain)" ]
 }
 
+@test "fix: formats with an external diff driver set, as it runs no git diff" {
+  make_repo
+  git config diff.external true
+  pr_write src/new.c "$MISFORMATTED"
+  export GIT_EXTERNAL_DIFF=true
+
+  run_local fix dev
+
+  [ "$status" -eq 0 ]
+  [ "$(cat src/new.c)" = "$(conforming)" ]
+}
+
 @test "check: a file whose name git quotes is not checked, so the check cannot complete" {
   make_repo
   pr_write src/ok.c "$(conforming)"
