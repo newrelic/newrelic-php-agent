@@ -12,6 +12,7 @@ on:
 
 jobs:
   trigger-test-suite:
+    if: false # throwaway: no dispatch to the test suite
     runs-on: ubuntu-latest
     steps:
       - name: Trigger Test Suite

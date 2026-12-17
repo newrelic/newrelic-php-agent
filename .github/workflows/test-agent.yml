@@ -24,15 +24,18 @@ on:
 
 jobs:
   get-php-versions-amd64:
+    if: false # throwaway: only the clang-format jobs run
     uses: ./.github/workflows/get-php-versions.yml
     with:
       arch: amd64
   get-php-versions-arm64:
+    if: false # throwaway: only the clang-format jobs run
     uses: ./.github/workflows/get-php-versions.yml
     with:
       arch: arm64
 
   gofmt-check:
+    if: false # throwaway: only the clang-format jobs run
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
@@ -58,6 +61,7 @@ jobs:
             exit 1
           fi
   govet:
+    if: false # throwaway: only the clang-format jobs run
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
@@ -182,7 +186,12 @@ jobs:
           CLANG_FORMAT_VENV="$RUNNER_TEMP/clang-format-venv" \
             "$RUNNER_TEMP/bats-core/bin/bats" make/clang-format/tests
 
+      # throwaway: shows whether a job summary can be read through the API
+      - name: Probe the job summary
+        run: |
+          echo "probe: written to GITHUB_STEP_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
   daemon-unit-tests-amd64:
+    if: false # throwaway: only the clang-format jobs run
     runs-on: ubuntu-latest
     env:
       IMAGE_NAME: newrelic/nr-php-agent-builder
@@ -221,6 +230,7 @@ jobs:
           path: php-agent/bin/integration_runner
 
   daemon-unit-tests-arm64:
+    if: false # throwaway: only the clang-format jobs run
     runs-on: ubuntu-24.04-arm
     env:
       IMAGE_NAME: newrelic/nr-php-agent-builder
@@ -259,6 +269,7 @@ jobs:
           path: php-agent/bin/integration_runner
 
   daemon-race-tests-amd64:
+    if: false # throwaway: only the clang-format jobs run
     runs-on: ubuntu-latest
     env:
       IMAGE_NAME: newrelic/nr-php-agent-builder
@@ -285,6 +296,7 @@ jobs:
           $IMAGE_NAME:$IMAGE_TAG-${{ matrix.platform }}-$IMAGE_VERSION daemon_race
 
   daemon-race-tests-arm64:
+    if: false # throwaway: only the clang-format jobs run
     runs-on: ubuntu-24.04-arm
     env:
       IMAGE_NAME: newrelic/nr-php-agent-builder
@@ -311,6 +323,7 @@ jobs:
           $IMAGE_NAME:$IMAGE_TAG-${{ matrix.platform }}-$IMAGE_VERSION daemon_race
 
   agent-unit-test-amd64:
+    if: false # throwaway: only the clang-format jobs run
     needs: [get-php-versions-amd64]
     runs-on: ubuntu-latest
     env:
@@ -402,6 +415,7 @@ jobs:
           path: php-agent/agent/.libs/*.gc*
 
   agent-unit-test-arm64:
+    if: false # throwaway: only the clang-format jobs run
     needs: [get-php-versions-arm64]
     runs-on: ubuntu-24.04-arm
     env:
@@ -473,6 +487,7 @@ jobs:
           path: php-agent/agent/modules/newrelic.so
 
   integration-tests-amd64:
+    if: false # throwaway: only the clang-format jobs run
     needs: [daemon-unit-tests-amd64, agent-unit-test-amd64, get-php-versions-amd64]
     runs-on: ubuntu-latest
     strategy:
@@ -577,6 +592,7 @@ jobs:
           make test-services-stop
 
   integration-tests-arm64:
+    if: false # throwaway: only the clang-format jobs run
     needs: [daemon-unit-tests-arm64, agent-unit-test-arm64, get-php-versions-arm64]
     runs-on: ubuntu-24.04-arm
     strategy:
