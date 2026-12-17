@@ -2,5 +2,6 @@
 # Regenerate requirements.txt, which carries the hashes, after changing this file (run from the repository root):
 #   pip-compile --generate-hashes --strip-extras \
 #     --output-file=make/clang-format/requirements.txt make/clang-format/requirements.in
-# This file is also the source of truth for the clang-format version contributors use: STYLEGUIDE.md points here.
+# The clang-format version is pinned here. requirements.txt locks it with hashes, and install.sh installs from that
+# file, not from this one. STYLEGUIDE.md points here for the version.
 clang-format==23.1.5

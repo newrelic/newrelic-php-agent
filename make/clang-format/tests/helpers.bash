@@ -21,7 +21,7 @@ setup_file_venv() {
     echo 'set CLANG_FORMAT_VENV to an installed venv (make bin/clang-format-venv/.installed)' >&2
     return 1
   fi
-  CLANG_FORMAT_VENV="$(cd "$CLANG_FORMAT_VENV" && pwd)"
+  CLANG_FORMAT_VENV="$(CDPATH='' cd -- "$CLANG_FORMAT_VENV" && pwd)"
   export CLANG_FORMAT_VENV
 }
 

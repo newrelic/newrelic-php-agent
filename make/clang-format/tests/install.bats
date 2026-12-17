@@ -36,3 +36,30 @@ STUB
   [ ! -e "$BATS_TEST_TMPDIR/venv" ]
   [[ "$output" == *"install python3-venv"* ]]
 }
+
+@test "install.sh installs the requirements next to it when CDPATH is exported" {
+  stubs="$BATS_TEST_TMPDIR/stubs"
+  mkdir "$stubs"
+  cat > "$stubs/python3" <<'STUB'
+#!/bin/sh
+for last; do :; done
+mkdir -p "$last/bin"
+touch "$last/pyvenv.cfg"
+cp "$(dirname "$0")/pip" "$(dirname "$0")/clang-format" "$last/bin"
+STUB
+  cat > "$stubs/pip" <<'STUB'
+#!/bin/sh
+for last; do :; done
+printf '%s' "$last" > "$(dirname "$0")/requirements-arg"
+STUB
+  printf '#!/bin/sh\n' > "$stubs/clang-format"
+  chmod +x "$stubs/python3" "$stubs/pip" "$stubs/clang-format"
+  PATH="$stubs:$PATH"
+  cd "$REPO_ROOT"
+  export CDPATH="$REPO_ROOT"
+
+  run make/clang-format/install.sh "$BATS_TEST_TMPDIR/venv"
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "$BATS_TEST_TMPDIR/venv/bin/requirements-arg")" = "$SCRIPTS/requirements.txt" ]
+}

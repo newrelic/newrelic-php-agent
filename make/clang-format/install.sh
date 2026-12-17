@@ -9,6 +9,7 @@
 # Usage: install.sh <venv-dir>
 #
 # Exits 2 when it refuses to touch <venv-dir> or when python3 cannot create a virtual environment.
+# When pip fails, it exits with pip's own status and leaves <venv-dir> behind.
 #
 set -euo pipefail
 
@@ -17,7 +18,7 @@ if [ "$#" -ne 1 ] || [ -z "$1" ]; then
   exit 2
 fi
 venv="$1"
-here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+here="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 # python3 -m venv --clear empties the directory first.
 if [ -e "$venv" ] && { [ ! -d "$venv" ] || [ -n "$(ls -A "$venv")" ]; } && [ ! -f "$venv/pyvenv.cfg" ]; then

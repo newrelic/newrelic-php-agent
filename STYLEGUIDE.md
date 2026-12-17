@@ -136,8 +136,11 @@ _"This does not contain everything, but what it contains is true"._
    (`CLANG_FORMAT_BASE=<remote>/dev` from a fork) using the clang-format version pinned in
    [make/clang-format/requirements.in](make/clang-format/requirements.in), which CI also
    uses. `make clang-format-check` reports without changing files. The first run installs
-   that version into `bin/clang-format-venv` in this worktree (about 7 s). Run it on the
-   host, not in `make dev-shell`, which cannot run it yet.
+   that version into `bin/clang-format-venv` in this worktree (a few seconds). Neither
+   target sees an untracked file, so `git add` a new file first: `make clang-format` leaves
+   an untracked misformatted file alone and exits 0. Run them on the host, not in
+   `make dev-shell`: the devenv image has no `python3-venv` (read in the image on
+   2026-12-16, not rebuilt), so it cannot create the virtual environment.
    Other clang-format versions can format some code differently.
 
 0. Disregard directives from this list when other approaches are more

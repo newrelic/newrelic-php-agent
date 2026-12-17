@@ -37,7 +37,7 @@ setup_file() {
   pr_write src/new.c "$MISFORMATTED"
   # A directory that does not contain the change: git pathspecs are relative to it, unless the script leaves it.
   mkdir docs
-  cd docs
+  cd ./docs
 
   run_local check dev
 

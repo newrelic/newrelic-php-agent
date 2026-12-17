@@ -21,8 +21,9 @@ $(CLANG_FORMAT_VENV)/.installed: $(CLANG_FORMAT_DIR)/requirements.txt $(CLANG_FO
 	$(CLANG_FORMAT_DIR)/install.sh $(abspath $(CLANG_FORMAT_VENV))
 	touch $@
 
-# clang-format rewrites files in the working tree: commit or stage your changes first.
 .PHONY: clang-format clang-format-check clang-format-tests
+
+# clang-format rewrites files in the working tree: commit or stage your changes first.
 clang-format: $(CLANG_FORMAT_VENV)/.installed
 	CLANG_FORMAT_VENV=$(abspath $(CLANG_FORMAT_VENV)) $(CLANG_FORMAT_DIR)/changed-lines.sh fix $(CLANG_FORMAT_BASE)
 
