@@ -122,8 +122,10 @@ jobs:
           CLANG_FORMAT_VENV="$RUNNER_TEMP/clang-format-venv" \
             CLANG_FORMAT_REPORTED="$RUNNER_TEMP/clang-format-reported" \
             make/clang-format/changed-lines.sh check --merge HEAD
-      # A step failed. Unless changed-lines.sh reported violations (it then leaves the marker file), the check could
-      # not run: say so in the summary. Not covered: the job being cancelled or timing out.
+      # A failed step marks the job as failed on the pull request, for violations and when the check could not run
+      # alike: continue-on-error only keeps the workflow run green. So this step says in the summary when the check
+      # could not run. changed-lines.sh leaves the marker file once it has written the summary; without the marker,
+      # the reason is the step that failed. Not covered: the job being cancelled or timing out.
       - name: Report that the check could not run
         if: failure()
         env:
