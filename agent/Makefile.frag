@@ -301,13 +301,16 @@ TEST_PCRE_RENAMED := tests/libpcre2-8-nr.a
 TEST_NEWRELIC_SHARED_LIBADD := $(patsubst -l:$(TEST_PCRE_ARCHIVE_NAME),$(TEST_PCRE_RENAMED),$(TEST_NEWRELIC_SHARED_LIBADD))
 
 $(TEST_PCRE_RENAMED): $(TEST_PCRE_ARCHIVE) $(PHP_EMBED_LIBRARY)
-	nm -g --defined-only $(PHP_EMBED_LIBRARY) | awk 'NF == 3 { print $$3 }' | sort -u > $@.php
-	nm -g --defined-only $(TEST_PCRE_ARCHIVE) | awk 'NF == 3 { print $$3 }' | sort -u > $@.pcre
+	nm -g --defined-only $(PHP_EMBED_LIBRARY) > $@.php.nm
+	nm -g --defined-only $(TEST_PCRE_ARCHIVE) > $@.pcre.nm
+	awk 'NF == 3 { print $$3 }' $@.php.nm | sort -u > $@.php
+	awk 'NF == 3 { print $$3 }' $@.pcre.nm | sort -u > $@.pcre
 	comm -12 $@.php $@.pcre | awk '{ print $$1 " nrtest_" $$1 }' > $@.map
-	cp $(TEST_PCRE_ARCHIVE) $@
-	chmod u+w $@
-	objcopy --redefine-syms=$@.map $@
-	rm -f $@.php $@.pcre $@.map
+	cp $(TEST_PCRE_ARCHIVE) $@.tmp
+	chmod u+w $@.tmp
+	objcopy --redefine-syms=$@.map $@.tmp
+	mv $@.tmp $@
+	rm -f $@.php.nm $@.pcre.nm $@.php $@.pcre $@.map
 endif
 
 #
