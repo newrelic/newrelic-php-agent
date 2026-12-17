@@ -221,9 +221,10 @@ Hello world!
 require_once(realpath(dirname(__FILE__)) . '/../../../include/tap.php');
 require_once(realpath(dirname(__FILE__)) . '/../../../include/config.php');
 
-function run_multi($url) {
+/* The handles are freed by unset(), and the next iteration gets their ids. */
+for ($i = 0; $i < 4; $i++) {
   $ch = curl_init();
-  curl_setopt($ch, CURLOPT_URL, $url);
+  curl_setopt($ch, CURLOPT_URL, $EXTERNAL_HOST);
   curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
 
   $mh = curl_multi_init();
@@ -235,14 +236,8 @@ function run_multi($url) {
     curl_multi_exec($mh, $active);
   } while ($active > 0);
 
-  $content = curl_multi_getcontent($ch);
+  echo curl_multi_getcontent($ch) . "\n";
   curl_multi_remove_handle($mh, $ch);
 
-  return $content;
-}
-
-/* The handles are freed when the function returns, and the next call gets
- * their ids. */
-for ($i = 0; $i < 4; $i++) {
-  echo run_multi($EXTERNAL_HOST) . "\n";
+  unset($ch, $mh);
 }
