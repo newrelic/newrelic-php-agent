@@ -47,14 +47,14 @@ reported() {
   fi
 }
 
-# cannot_run <message> [<reason for the summary, when <message> only makes sense on the console>]
+# cannot_run <message>
 cannot_run() {
   annotate error "$1"
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     {
       echo '### The clang-format check could not run'
       echo
-      echo "The lines this pull request changes were not checked: ${2:-$1}."
+      echo "The lines this pull request changes were not checked: $1."
       echo 'This says nothing about the formatting of the pull request.'
     } >> "$GITHUB_STEP_SUMMARY"
     reported
