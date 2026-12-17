@@ -409,7 +409,7 @@ static void test_regex_add_quoted_to_buffer(void) {
 static void test_regex_jit_compile(void) {
   nr_regex_t* regex = nr_regex_create("^[0-9]+$", 0);
 
-  tlib_pass_if_not_null("regex", regex);
+  tlib_pass_if_not_null("test pattern should compile", regex);
   if (NULL == regex) {
     return;
   }
