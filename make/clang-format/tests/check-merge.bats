@@ -93,9 +93,9 @@ setup_file() {
   run_check_merge
 
   [ "$status" -eq 2 ]
-  summary_has '### The clang-format check could not run'
-  summary_has 'failed with exit status 2'
-  [ -e "$BATS_TEST_TMPDIR/reported" ]
+  output_has 'failed with exit status 2'
+  [ ! -e "$BATS_TEST_TMPDIR/summary.md" ]
+  [ ! -e "$BATS_TEST_TMPDIR/reported" ]
 }
 
 @test ".clang-format-ignore skips the file" {
@@ -107,7 +107,7 @@ setup_file() {
   run_check_merge
 
   [ "$status" -eq 2 ]
-  summary_has 'checked no file'
+  output_has 'checked no file'
 }
 
 # Without --extensions c,h, git-clang-format also formats json and proto files, and .clang-format (Language: Cpp) is

@@ -16,9 +16,9 @@
 # changes. A file that git-clang-format skips (a name git quotes even with core.quotePath=false, a .c/.h symlink, a
 # .clang-format-ignore match) is not checked when other C or header files are; on its own it makes both exit 2.
 #
-# With GITHUB_STEP_SUMMARY set, it appends the report, or why the check could not run, to that file, then touches
-# $CLANG_FORMAT_REPORTED if that is set. GITHUB_BASE_REF names the base branch in the report (default dev), and
-# GITHUB_ACTIONS=true turns errors and warnings into annotations.
+# With GITHUB_STEP_SUMMARY set, check appends the violations to that file, then touches $CLANG_FORMAT_REPORTED if that
+# is set; the workflow reports a check that could not run. GITHUB_BASE_REF names the base branch in the report (default
+# dev), and GITHUB_ACTIONS=true turns errors and warnings into annotations.
 #
 set -Eeuo pipefail
 # set -e alone exits with the status of the command that failed, which can be 1, the status for violations.
@@ -50,15 +50,6 @@ reported() {
 # cannot_run <message>
 cannot_run() {
   annotate error "$1"
-  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    {
-      echo '### The clang-format check could not run'
-      echo
-      echo "The lines this pull request changes were not checked: $1."
-      echo 'This says nothing about the formatting of the pull request.'
-    } >> "$GITHUB_STEP_SUMMARY"
-    reported
-  fi
   exit 2
 }
 
