@@ -94,18 +94,6 @@ stub_venv() {
   CLANG_FORMAT_VENV="$stub"
 }
 
-# unchecked_are <file>...: the output ends with the error that lists exactly these files as not checked.
-unchecked_are() {
-  local expected actual
-  expected="$(echo 'error: git-clang-format did not check these files, which gained C or header lines:'
-    printf '  %s\n' "$@")"
-  actual="$(printf '%s\n' "$output" | sed -n '/did not check these files/,$p')"
-  if [ "$actual" != "$expected" ]; then
-    printf 'the output does not end with:\n%s\nit is:\n%s\n' "$expected" "$output" >&2
-    return 1
-  fi
-}
-
 run_local() {
   unset GITHUB_STEP_SUMMARY CLANG_FORMAT_REPORTED
   run "$SCRIPTS/changed-lines.sh" "$1" "$2"

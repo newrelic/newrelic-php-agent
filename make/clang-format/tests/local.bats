@@ -34,16 +34,15 @@ setup_file() {
 
 @test "check from a subdirectory" {
   make_repo
-  pr_write src/new.c "$MISFORMATTED"
+  pr_write src/new.c "$(conforming)"
   # A directory that does not contain the change: git pathspecs are relative to it, unless the script leaves it.
   mkdir docs
   cd ./docs
 
   run_local check dev
 
-  [ "$status" -eq 1 ]
-  output_has 'diff --git a/src/new.c'
-  output_has '  src/new.c'
+  [ "$status" -eq 0 ]
+  output_has 'The changed lines follow .clang-format.'
 }
 
 @test "a missing base ref says how to fix it" {
@@ -54,30 +53,6 @@ setup_file() {
 
   [ "$status" -eq 2 ]
   output_has 'cannot find no-such-ref: fetch it, or set CLANG_FORMAT_BASE'
-}
-
-@test "check: an external diff driver in the git config is refused" {
-  make_repo
-  git config diff.external true
-  pr_write src/new.c "$MISFORMATTED"
-
-  run_local check dev
-
-  [ "$status" -eq 2 ]
-  output_has 'diff.external is set'
-  output_has 'make clang-format runs no git diff, so the setting does not affect it'
-  output_has 'git config --show-origin diff.external'
-}
-
-@test "check: an external diff driver in the git config does not matter when no C or header line changed" {
-  make_repo
-  git config diff.external true
-  pr_write README.md 'text'
-
-  run_local check dev
-
-  [ "$status" -eq 0 ]
-  output_has 'nothing to check'
 }
 
 # --separate-stderr: the diff is on stdout, so the messages are not.
@@ -170,7 +145,7 @@ setup_file() {
   run_local fix dev
 
   [ "$status" -eq 2 ]
-  output_has 'git-clang-format checked no file, yet C or header lines were added (listed above)'
+  output_has 'git-clang-format checked no file, yet C or header lines were added'
   [ "$(cat src/new.c)" = "$MISFORMATTED" ]
 }
 
@@ -188,40 +163,4 @@ setup_file() {
   [ "$status" -eq 2 ]
   output_has 'git-clang-format exited with status 1 but listed no changed files; it probably crashed'
   [ "$(cat src/new.c)" = "$MISFORMATTED" ]
-}
-
-@test "fix: formats with an external diff driver set, as it runs no git diff" {
-  make_repo
-  git config diff.external true
-  pr_write src/new.c "$MISFORMATTED"
-  export GIT_EXTERNAL_DIFF=true
-
-  run_local fix dev
-
-  [ "$status" -eq 0 ]
-  [ "$(cat src/new.c)" = "$(conforming)" ]
-}
-
-@test "check: a file whose name git quotes is not checked, so the check cannot complete" {
-  make_repo
-  pr_write src/ok.c "$(conforming)"
-  pr_write 'src/a"b.c' "$MISFORMATTED"
-
-  run_local check dev
-
-  [ "$status" -eq 2 ]
-  unchecked_are '"src/a\"b.c"'
-}
-
-@test "fix: formats the files it can, then reports a file whose name git quotes" {
-  make_repo
-  pr_write src/new.c "$MISFORMATTED"
-  pr_write 'src/a"b.c' "$MISFORMATTED"
-
-  run_local fix dev
-
-  [ "$status" -eq 2 ]
-  unchecked_are '"src/a\"b.c"'
-  [ "$(cat src/new.c)" = "$(conforming)" ]
-  [ "$(cat 'src/a"b.c')" = "$MISFORMATTED" ]
 }

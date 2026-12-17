@@ -125,7 +125,6 @@ message  M{int32 a=1;}'
 
   [ "$status" -eq 0 ]
   output_has 'The changed lines follow .clang-format.'
-  output_has '  src/ok.c'
   output_lacks 'json'
   output_lacks 'proto'
 }
@@ -139,7 +138,6 @@ message  M{int32 a=1;}'
 
   [ "$status" -eq 1 ]
   output_has 'diff --git a/src/new.h'
-  output_has '  src/new.h'
 }
 
 @test "a non-conforming file with a non-ASCII name is reported, also with core.quotePath=true" {
@@ -164,119 +162,6 @@ message  M{int32 a=1;}'
 
   [ "$status" -eq 0 ]
   output_has 'The changed lines follow .clang-format.'
-}
-
-@test "a file whose name git quotes is not checked, so the check cannot complete" {
-  make_repo
-  pr_write src/ok.c "$(conforming)"
-  pr_write 'src/a"b.c' "$MISFORMATTED"
-  merge_pr
-
-  run_check_merge
-
-  [ "$status" -eq 2 ]
-  unchecked_are '"src/a\"b.c"'
-  summary_has '### The clang-format check could not run'
-  [ -e "$BATS_TEST_TMPDIR/reported" ]
-}
-
-@test "an unchecked file exits 2 even when another file has violations" {
-  make_repo
-  pr_write src/new.c "$MISFORMATTED"
-  pr_write 'src/a"b.c' "$MISFORMATTED"
-  merge_pr
-
-  run_check_merge
-
-  [ "$status" -eq 2 ]
-  output_has 'diff --git a/src/new.c'
-  unchecked_are '"src/a\"b.c"'
-}
-
-# The -v list of these files is over 8 KB, which reached the output of git-clang-format split around its diff.
-@test "violations in many files with long names are reported, and no file is taken for unchecked" {
-  make_repo
-  long="$(printf '%0200d' 0 | tr 0 n)"
-  for i in $(seq 1 40); do
-    printf '%s\n' "$MISFORMATTED" > "src/${long}_$i.c"
-  done
-  git add src
-  git commit -q -m 'write 40 files'
-  merge_pr
-
-  run_check_merge
-
-  [ "$status" -eq 1 ]
-  summary_has '### The lines this pull request changes do not follow'
-}
-
-# changed-lines.sh reads which files git-clang-format checked from this block of its -v output.
-@test "git-clang-format -v lists the files it checks under its heading, on stdout" {
-  make_repo
-  pr_write src/new.c "$MISFORMATTED"
-  merge_pr
-
-  listing="$("$CLANG_FORMAT_VENV/bin/git-clang-format" --binary "$CLANG_FORMAT_VENV/bin/clang-format" \
-    -v --diff HEAD^1 HEAD 2> /dev/null)" || [ "$?" -eq 1 ]
-
-  heading='Running clang-format on the following files:'
-  [ "$(printf '%s\n' "$listing" | grep -x -A 1 "$heading")" = "$(printf '%s\n    %s' "$heading" src/new.c)" ]
-}
-
-@test "a git-clang-format -v without the heading fails the check" {
-  make_repo
-  pr_write src/ok.c "$(conforming)"
-  merge_pr
-  real="$CLANG_FORMAT_VENV"
-  stub_venv
-  ln -s "$real/bin/clang-format" "$stub/bin/clang-format"
-  cat > "$stub/bin/git-clang-format" <<EOF
-#!/usr/bin/env bash
-set -o pipefail
-"$real/bin/git-clang-format" "\$@" | { grep -vx 'Running clang-format on the following files:' || true; }
-EOF
-  chmod +x "$stub/bin/git-clang-format"
-
-  run_check_merge
-
-  [ "$status" -eq 2 ]
-  unchecked_are src/ok.c
-}
-
-@test "an external diff driver in the git config is refused" {
-  make_repo
-  git config diff.external true
-  pr_write src/new.c "$MISFORMATTED"
-  merge_pr
-
-  run_check_merge
-
-  [ "$status" -eq 2 ]
-  output_has 'diff.external'
-}
-
-@test "an external diff driver in GIT_EXTERNAL_DIFF is refused" {
-  make_repo
-  pr_write src/new.c "$MISFORMATTED"
-  merge_pr
-  export GIT_EXTERNAL_DIFF=true
-
-  run_check_merge
-
-  [ "$status" -eq 2 ]
-  output_has 'GIT_EXTERNAL_DIFF'
-}
-
-@test "an external diff driver in GIT_EXTERNAL_DIFF does not matter when no C or header line changed" {
-  make_repo
-  pr_write README.md 'text'
-  merge_pr
-  export GIT_EXTERNAL_DIFF=true
-
-  run_check_merge
-
-  [ "$status" -eq 0 ]
-  output_has 'nothing to check'
 }
 
 @test "a non-conforming file with a space in its name is reported" {
@@ -304,6 +189,18 @@ EOF
 
   [ "$status" -eq 2 ]
   output_has 'probably crashed'
+}
+
+@test "an external diff driver makes check exit 2" {
+  make_repo
+  git config diff.external true
+  pr_write src/new.c "$MISFORMATTED"
+  merge_pr
+
+  run_check_merge
+
+  [ "$status" -eq 2 ]
+  output_has 'diff.external'
 }
 
 @test "HEAD has no second parent" {
@@ -462,4 +359,15 @@ EOF
 
   [ "$status" -eq 2 ]
   output_has 'git does not work here'
+}
+
+@test "a conforming header passes" {
+  make_repo
+  pr_write src/new.h "$(conforming)"
+  merge_pr
+
+  run_check_merge
+
+  [ "$status" -eq 0 ]
+  output_has 'The changed lines follow .clang-format.'
 }

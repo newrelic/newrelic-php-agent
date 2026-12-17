@@ -131,17 +131,12 @@ _"This does not contain everything, but what it contains is true"._
    newrelic_custom_event_t* newrelic_create_custom_event(const char* event_type);
    ```
 
-0. Format the lines you change with `make clang-format`, with your changes committed or
-   staged: it formats the lines your branch changes since `origin/dev`
-   (`CLANG_FORMAT_BASE=<remote>/dev` from a fork) using the clang-format version pinned in
-   [make/clang-format/requirements.in](make/clang-format/requirements.in), which CI also
-   uses. `make clang-format-check` reports without changing files. The first run installs
-   that version into `bin/clang-format-venv` in this worktree (a few seconds). Neither
-   target sees an untracked file, so `git add` a new file first: `make clang-format` leaves
-   an untracked misformatted file alone and exits 0. Run them on the host, not in
-   `make dev-shell`: the devenv image ([files/Dockerfile](files/Dockerfile)) installs no
-   `python3-venv`, so the virtual environment cannot be created there.
-   Other clang-format versions can format some code differently.
+0. Run `make clang-format` to format the lines your branch changes since
+   `origin/dev` with the clang-format version that CI uses, pinned in
+   [make/clang-format/requirements.in](make/clang-format/requirements.in).
+   Commit or stage first, and `git add` new files: untracked files are not seen.
+   `make clang-format-check` only reports. Run them on the host, not in
+   `make dev-shell`: `files/Dockerfile` installs no `python3-venv`.
 
 0. Disregard directives from this list when other approaches are more
    beneficial to the overall goal. Do not blindly follow rules.

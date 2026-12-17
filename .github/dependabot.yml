@@ -28,12 +28,9 @@ updates:
       interval: "monthly"
     commit-message:
       prefix: "ci(release-data):"
-  # The clang-format of the clang-format-check job. A new version can change what counts as a violation, yet its bump
-  # pull request changes no C file, so the job passes on it without checking any formatting. The clang-format-scripts
-  # job tests the scripts against the new version but checks no formatting either. Before merging a bump, on its
-  # branch, run make bin/clang-format-venv/.installed, then, from the repository root and over a few recent merge
-  # commits (git log --first-parent --merges -n 5 origin/dev, which leaves out dev-into-feature sync merges; a squash
-  # commit has no second parent, which check --merge needs):
+  # A bump PR changes no C file, so clang-format-check checks nothing on it. Before merging, on the bump's branch, run
+  # make bin/clang-format-venv/.installed, then, from the repository root, for each <merge> in
+  # git log --first-parent --merges -n 5 origin/dev (--first-parent skips sync merges, which report false violations):
   # CLANG_FORMAT_VENV=bin/clang-format-venv make/clang-format/changed-lines.sh check --merge <merge>
   - package-ecosystem: "pip"
     directory: "/make/clang-format"
