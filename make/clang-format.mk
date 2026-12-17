@@ -31,13 +31,16 @@ clang-format-check: $(CLANG_FORMAT_VENV)/.installed
 	CLANG_FORMAT_VENV=$(abspath $(CLANG_FORMAT_VENV)) $(CLANG_FORMAT_DIR)/changed-lines.sh check $(CLANG_FORMAT_BASE)
 
 # Checks the last 5 merges into the base with the pinned clang-format, for a version bump, which changes no C file.
-# --first-parent skips sync merges, which report false violations.
+# --first-parent skips sync merges, which report false violations. It exits with the highest status of the checks,
+# so a check that could not run (2) is not hidden by violations (1).
 clang-format-check-merges: $(CLANG_FORMAT_VENV)/.installed
+	merges="$$(git log --first-parent --merges -n 5 --format=%H $(CLANG_FORMAT_BASE))" && [ -n "$$merges" ] \
+	  || { echo "found no merges in $(CLANG_FORMAT_BASE): fetch it, or set CLANG_FORMAT_BASE" >&2; exit 2; }; \
 	status=0; \
-	for merge in $$(git log --first-parent --merges -n 5 --format=%H $(CLANG_FORMAT_BASE)); do \
+	for merge in $$merges; do \
 	  git log -1 --format='== %h %s' $$merge; \
 	  CLANG_FORMAT_VENV=$(abspath $(CLANG_FORMAT_VENV)) $(CLANG_FORMAT_DIR)/changed-lines.sh check --merge $$merge \
-	    || status=$$?; \
+	    || { s=$$?; if [ $$s -gt $$status ]; then status=$$s; fi; }; \
 	done; \
 	exit $$status
 
