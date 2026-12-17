@@ -97,7 +97,7 @@ static void ensure_curl_multi_metadata_hashmap(TSRMLS_D)
  * object in the metadata maps.
  */
 typedef struct {
-  struct _nr_php_curl_metadata_keys_t* keys; /* The keys of the transaction. */
+  nr_php_curl_metadata_keys_t* keys; /* The keys of the transaction. */
   uint64_t key; /* The key of the object in the metadata maps. */
 } nr_php_curl_key_t;
 
@@ -134,8 +134,8 @@ static void nr_php_curl_key_dtor(void* value) {
 }
 
 void nr_php_curl_metadata_keys_create(void) {
-  struct _nr_php_curl_metadata_keys_t* keys
-      = nr_zalloc(sizeof(struct _nr_php_curl_metadata_keys_t));
+  nr_php_curl_metadata_keys_t* keys
+      = nr_zalloc(sizeof(nr_php_curl_metadata_keys_t));
 
   keys->table = nr_php_objtable_create(nr_php_curl_key_dtor);
   nr_vector_init(&keys->freed, 8, NULL, NULL);
@@ -143,7 +143,7 @@ void nr_php_curl_metadata_keys_create(void) {
 }
 
 void nr_php_curl_metadata_keys_destroy(void) {
-  struct _nr_php_curl_metadata_keys_t* keys = NRPRG_SHARED(curl_metadata_keys);
+  nr_php_curl_metadata_keys_t* keys = NRPRG_SHARED(curl_metadata_keys);
 
   if (NULL == keys) {
     return;
@@ -166,7 +166,7 @@ void nr_php_curl_metadata_keys_destroy(void) {
  */
 static uint64_t nr_php_curl_metadata_key(const zval* handle) {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
-  struct _nr_php_curl_metadata_keys_t* keys = NRPRG_SHARED(curl_metadata_keys);
+  nr_php_curl_metadata_keys_t* keys = NRPRG_SHARED(curl_metadata_keys);
   nr_php_curl_key_t* key;
   uint64_t value;
 
@@ -202,7 +202,7 @@ static uint64_t nr_php_curl_metadata_key(const zval* handle) {
  */
 static size_t nr_php_curl_next_multi_index(void) {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP 8.0+ */
-  struct _nr_php_curl_metadata_keys_t* keys = NRPRG_SHARED(curl_metadata_keys);
+  nr_php_curl_metadata_keys_t* keys = NRPRG_SHARED(curl_metadata_keys);
 
   if (keys && NRPRG(txn)) {
     /* The metadata of the earlier transaction is gone: count again. */
@@ -225,7 +225,7 @@ static size_t nr_php_curl_next_multi_index(void) {
  *           does not pile up.
  */
 static void nr_php_curl_drain_freed_keys(void) {
-  struct _nr_php_curl_metadata_keys_t* keys = NRPRG_SHARED(curl_metadata_keys);
+  nr_php_curl_metadata_keys_t* keys = NRPRG_SHARED(curl_metadata_keys);
 
   while (keys && (nr_vector_size(&keys->freed) > 0)) {
     void* removed = NULL;

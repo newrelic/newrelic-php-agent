@@ -424,6 +424,9 @@ typedef struct _ini_t {
       message_tracer_segment_parameters_enabled;  // newrelic.segment_tracer.segment_parameters.enabled
 } ini_t;
 
+/* The keys of the curl metadata maps; defined in php_curl_md.c. */
+typedef struct _nr_php_curl_metadata_keys_t nr_php_curl_metadata_keys_t;
+
 typedef struct _shared_globals_t {
   /*
    * Pointer to the current context string.
@@ -558,7 +561,7 @@ typedef struct _shared_globals_t {
    * objects, and the count of the multi handles of the transaction. It lives
    * for the request, because objects are freed between transactions.
    */
-  struct _nr_php_curl_metadata_keys_t* curl_metadata_keys;
+  nr_php_curl_metadata_keys_t* curl_metadata_keys;
 
   /*
    * PHP 8.0 and later: the metadata of every mysqli link, for the life of the
