@@ -859,9 +859,29 @@ void nr_php_curl_multi_exec_post(zval* curlres TSRMLS_DC) {
 
 #if ZEND_MODULE_API_NO < ZEND_8_0_X_API_NO /* PHP 7 */
 void nr_php_curl_multi_close(const zval* curlres) {
-  nr_segment_t* segment = nr_php_curl_multi_md_take_segment(curlres);
+  int old_context = 0;
+  nr_segment_t* segment = NULL;
+
+  /*
+   * A multi handle that never ran has no metadata yet. Taking its segment
+   * creates the metadata, which the transaction frees at its end.
+   */
+  segment = nr_php_curl_multi_md_take_segment(curlres);
+
+  if (NULL == segment) {
+    return;
+  }
+
+  /*
+   * Ending a segment makes the async context of its parent the current one.
+   * The code that closes the handle keeps the context it runs in, as when the
+   * segment of a transfer is ended.
+   */
+  old_context = NRTXN(current_async_context);
 
   nr_segment_end(&segment);
+
+  NRTXN(current_async_context) = old_context;
 }
 #endif
 
