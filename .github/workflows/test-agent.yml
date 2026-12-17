@@ -172,6 +172,7 @@ jobs:
       - name: Install clang-format
         working-directory: php-agent
         run: make/clang-format/install.sh "$RUNNER_TEMP/clang-format-venv"
+      # Bump by hand: git ls-remote https://github.com/bats-core/bats-core.git 'refs/tags/vX.Y.Z^{}' gives the commit.
       - name: Install bats-core
         run: |
           git clone --quiet --depth 1 --branch v1.13.0 \
