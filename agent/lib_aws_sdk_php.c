@@ -40,12 +40,11 @@
  * aws-sdk-php PartitionEndpointProvider, which derives the partition from the
  * region and defaults to "aws".
  *
- * Sources: the partitions of aws-sdk-php 3.415.0 (src/data/endpoints.json) and
- * botocore (botocore/data/partitions.json), read on 2026-12-16. The AWS IAM
- * documentation lists only aws, aws-cn and aws-us-gov; the SDKs also list the
- * isolated and sovereign partitions. When AWS adds a partition, add a row
- * here. The dns_suffix and dual_stack_suffix columns are the host suffixes of
- * the partition's service endpoints, see nr_aws_sqs_host_suffix_len.
+ * The AWS IAM documentation lists only aws, aws-cn and aws-us-gov; the SDKs
+ * also list the isolated and sovereign partitions. When AWS adds a partition,
+ * add a row here. The dns_suffix and dual_stack_suffix columns are the host
+ * suffixes of the partition's service endpoints, see
+ * nr_aws_sqs_host_suffix_len.
  *
  * Each prefix ends in a hyphen, so that "us-iso-" does not match "us-isob-".
  */
