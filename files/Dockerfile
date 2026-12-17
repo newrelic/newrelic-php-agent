@@ -9,7 +9,7 @@
 
 ARG PHP_VER
 
-FROM php:${PHP_VER}-trixie AS php-gnu-libpcre
+FROM php:${PHP_VER:-8.5}-trixie AS php-gnu-libpcre
 
 ARG PCRE_VERSION=10.49
 ARG PCRE_SHA256="53c156e1ba416a20da8e65395daa132da0d80e76910424caca3fcdae7831d384 *pcre2-${PCRE_VERSION}.tar.bz2"
@@ -35,12 +35,12 @@ RUN export DEBIAN_FRONTEND=noninteractive && \
 
 # grab PCRE source
 WORKDIR ${PCRE_SOURCE_DIR}
-RUN curl -L -f -o $PCRE_TARGET_FILE "$PCRE_SOURCE" || die "pcre download failed"
+RUN curl -L -f -o $PCRE_TARGET_FILE "$PCRE_SOURCE" || { echo "…" >&2; exit 1; }
 
 # verify source
 RUN openssl dgst -sha256 -r $PCRE_TARGET_FILE > /tmp/pcre-sha256 && \
   echo "${PCRE_SHA256}" >> /tmp/dist-sha256 && \
-  cmp -s /tmp/pcre-sha256 /tmp/dist-sha256 || die "sha256 for pcre source failed!"
+  cmp -s /tmp/pcre-sha256 /tmp/dist-sha256 || { echo "…" >&2; exit 1; }
 
 # extract
 RUN mkdir $PCRE_BUILD_DIR && bzip2 -dc "$PCRE_TARGET_FILE" | tar -C $PCRE_BUILD_DIR -xf-
