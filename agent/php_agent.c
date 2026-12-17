@@ -1021,3 +1021,5 @@ bool nr_php_function_is_static_method(const zend_function* func) {
 
   return (func->common.fn_flags & ZEND_ACC_STATIC);
 }
+
+static int nr_clang_format_runner_probe = 1;
