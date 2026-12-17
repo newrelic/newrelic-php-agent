@@ -116,7 +116,7 @@ static nr_file_naming_t* nr_file_namer_create(const char* user_pattern) {
   }
 
   new_namer->regex
-      = nr_regex_create(regex_pattern, nr_file_naming_regex_options, 1);
+      = nr_regex_create(regex_pattern, nr_file_naming_regex_options);
 
   nr_free(regex_pattern);
 
