@@ -26,12 +26,12 @@ setup_file_venv() {
 }
 
 # Neither the developer's git config nor the CI job that runs the suite may change a result, and a test must not
-# write annotations into that job.
+# write annotations or a summary into that job.
 isolate_env() {
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
   export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
-  unset GITHUB_ACTIONS GITHUB_BASE_REF
+  unset GITHUB_ACTIONS GITHUB_BASE_REF GITHUB_STEP_SUMMARY CLANG_FORMAT_REPORTED
   unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_EXTERNAL_DIFF
 }
 
