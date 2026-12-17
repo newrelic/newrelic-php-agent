@@ -115,7 +115,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
         with:
           path: php-agent
-          fetch-depth: 2
+          fetch-depth: 1
           persist-credentials: false
       # install.sh explains how the pin is enforced; "make bin/clang-format-venv/.installed" runs it too.
       - name: Install clang-format
