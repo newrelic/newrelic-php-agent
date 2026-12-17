@@ -28,10 +28,8 @@ updates:
       interval: "monthly"
     commit-message:
       prefix: "ci(release-data):"
-  # A bump PR changes no C file, so clang-format-check checks nothing on it. Before merging, on the bump's branch, run
-  # make bin/clang-format-venv/.installed, then, from the repository root, for each <merge> in
-  # git log --first-parent --merges -n 5 origin/dev (--first-parent skips sync merges, which report false violations):
-  # CLANG_FORMAT_VENV=bin/clang-format-venv make/clang-format/changed-lines.sh check --merge <merge>
+  # A bump PR changes no C file, so clang-format-check checks nothing on it. Before merging it, run
+  # make clang-format-check-merges on its branch and on dev; a violation only the branch reports comes from the bump.
   - package-ecosystem: "pip"
     directory: "/make/clang-format"
     schedule:
