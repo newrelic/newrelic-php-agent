@@ -91,21 +91,17 @@ jobs:
         run: go vet -C ./php-agent/daemon ./...
         shell: bash
 
-  # Advisory (continue-on-error), like gofmt-check: checks that the C and header lines a pull request adds or
-  # changes follow .clang-format. Drop continue-on-error and make it required once it has run on enough pull
-  # requests to show that it raises no false alarms.
-  # Pull requests only: it diffs the merge commit of the pull request against its first parent.
-  # clang-format comes from PyPI at the version pinned in make/clang-format/requirements.txt, not from the
-  # runner image, whose versions change when GitHub updates it.
+  # Advisory (continue-on-error), like gofmt-check: checks the C and header lines a pull request adds or changes
+  # against .clang-format. Make it required once it has shown no false alarms. clang-format comes from PyPI
+  # (make/clang-format/requirements.txt), not the runner image, whose versions change when GitHub updates it.
   clang-format-check:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 10
     steps:
-      # The checkout of a pull request is its merge with the base branch: HEAD is the merge commit and HEAD^1 is the
-      # base branch tip it was merged onto, so diffing HEAD^1 against HEAD gives what the pull request changes. Depth 2
-      # fetches both parents; the check stops if HEAD has no second parent.
+      # A pull request checks out as its merge into the base branch, so HEAD^1..HEAD is what the pull request
+      # changes. Depth 2 fetches both parents; the check stops if HEAD has no second parent.
       - name: Checkout newrelic-php-agent code
         id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # 7.0.1
@@ -113,7 +109,6 @@ jobs:
           path: php-agent
           fetch-depth: 2
           persist-credentials: false
-      # install.sh explains how the pin is enforced; "make bin/clang-format-venv/.installed" runs it too.
       - name: Install clang-format
         id: install
         working-directory: php-agent
