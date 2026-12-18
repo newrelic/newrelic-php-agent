@@ -339,7 +339,8 @@ typedef struct {
   /*
    * The two request URIs seen at RINIT, SG(request_info).request_uri and
    * $_SERVER['REQUEST_URI'], as nr_php_frankenphp_keep_uri() keeps them:
-   * without a query string, truncated, and empty when there was none. They
+   * cut at the first ?, # or ;, with control bytes as ?, truncated, and empty
+   * when there was none. They
    * are kept whatever their shape, because neither can be read later instead:
    * FrankenPHP updates both for each worker request.
    */
@@ -520,11 +521,16 @@ static const char* nr_php_frankenphp_run_signals(nr_php_frankenphp_run_t run) {
  * ?, # or ;, as nr_txn_set_request_uri() stores a URI, so that no query
  * string reaches the log, and truncated to the buffer. NULL keeps an empty
  * one.
+ *
+ * A control byte is kept as ?. From FrankenPHP 1.14.2 SG's URI is the decoded
+ * path, so a request for /index.php/a%0Ab gives it a newline, which the
+ * logger would write as it is, and RINIT logs the URI on every script run.
  */
 static void nr_php_frankenphp_keep_uri(char* dest,
                                        size_t size,
                                        const char* uri) {
   size_t len = (size_t)nr_strcspn(uri, "?#;");
+  size_t i;
 
   if (0 == size) {
     return;
@@ -534,8 +540,10 @@ static void nr_php_frankenphp_keep_uri(char* dest,
     len = size - 1;
   }
 
-  if (len > 0) {
-    nr_memcpy(dest, uri, len);
+  for (i = 0; i < len; i++) {
+    unsigned char c = (unsigned char)uri[i];
+
+    dest[i] = (c < 0x20 || 0x7f == c) ? '?' : (char)c;
   }
   dest[len] = '\0';
 }

@@ -5342,15 +5342,26 @@ static void test_canary_v1142_without_s(void) {
  * Every RINIT logs, at verbosedebug, both URIs and what it made of them.
  * Each line is the run's own: the second run has no $_SERVER URI, and shows
  * none rather than the first run's. The URIs are logged without a query
- * string, a fragment or ; parameters, as the agent stores a request URI.
+ * string, a fragment or ; parameters, as the agent stores a request URI. From
+ * FrankenPHP 1.14.2 SG's is the decoded path, so a request for
+ * /index.php/a%0Ab gives it a newline; a control byte is logged as ?, so that
+ * a request can't add a line of its own to the log.
  */
 static void test_rinit_logs_both_uris(void) {
+  static const char control_bytes_line[]
+      = "FrankenPHP RINIT saw neither signal (request URI "
+        "'/index.php/a?forged?[0m?', $_SERVER['REQUEST_URI'] "
+        "'/index.php/a%0Ab'); the script run is classic mode";
+
   engine_create("");
   request_start_as(RUN_WORKER_BOOTSTRAP_V1142, FAKE_RETURN_ONLY);
   request_end();
   request_start_with_uris("/index.php", NULL, NULL, FAKE_RETURN_ONLY);
   request_end();
   request_start_with_uris("/blog?token=secret", "/blog;s=1?token=secret#x",
+                          NULL, FAKE_RETURN_ONLY);
+  request_end();
+  request_start_with_uris("/index.php/a\nforged\x1b[0m\x7f", "/index.php/a%0Ab",
                           NULL, FAKE_RETURN_ONLY);
   request_end();
 
@@ -5371,6 +5382,11 @@ static void test_rinit_logs_both_uris(void) {
                 "mode"));
   tlib_pass_if_size_t_equal("RINIT log: no query string", 0,
                             log_count("token=secret"));
+  /* In a variable: tlib's assertion puts its arguments into a format. */
+  tlib_pass_if_size_t_equal("RINIT log: control bytes logged as ?", 1,
+                            log_count(control_bytes_line));
+  tlib_pass_if_size_t_equal("RINIT log: no line starts with the forged text", 0,
+                            log_count("\nforged"));
   engine_destroy();
 }
 
