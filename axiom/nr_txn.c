@@ -495,6 +495,13 @@ nrtxn_t* nr_txn_begin(nrapp_t* app,
    * nr_app.h for the full per-thread-map locking contract.
    */
   thread_rnd = nr_app_get_or_create_thread_rnd(app, (uint64_t)tid);
+
+  /*
+   * The generator may have been created and seeded before this process was
+   * forked, for example by a CLI server that forks its workers after the
+   * agent has started.
+   */
+  nr_random_reseed_if_forked(thread_rnd);
   nt->rnd = thread_rnd;
   nt->composer_info.entry
       = nr_app_get_or_create_thread_composer_entry(app, (uint64_t)tid);

@@ -16,6 +16,8 @@
 
 #include "util_memory.h"
 #include "util_random.h"
+#include "util_random_private.h"
+#include "util_syscalls.h"
 #include "util_time.h"
 
 /*
@@ -24,6 +26,7 @@
  */
 struct _nr_random_t {
   unsigned short xsubi[3];
+  int pid; /* The process that created or last seeded the generator */
 };
 
 nr_random_t* nr_random_create(void) {
@@ -33,6 +36,7 @@ nr_random_t* nr_random_create(void) {
   rnd->xsubi[0] = 0;
   rnd->xsubi[1] = 0;
   rnd->xsubi[2] = 0;
+  rnd->pid = nr_getpid();
 
   return rnd;
 }
@@ -54,6 +58,7 @@ void nr_random_seed(nr_random_t* rnd, uint64_t seed) {
   rnd->xsubi[2] = (seed & 0xffffffffl) >> 16;
   rnd->xsubi[1] = seed & 0xffffl;
   rnd->xsubi[0] = 0x330e;
+  rnd->pid = nr_getpid();
 }
 
 nr_random_t* nr_random_create_from_seed(uint64_t seed) {
@@ -66,6 +71,37 @@ nr_random_t* nr_random_create_from_seed(uint64_t seed) {
 
 void nr_random_seed_from_time(nr_random_t* rnd) {
   nr_random_seed(rnd, nr_get_time());
+}
+
+void nr_random_seed_for_pid(nr_random_t* rnd, uint64_t seed, int pid) {
+  if (NULL == rnd) {
+    return;
+  }
+
+  nr_random_seed(rnd, seed);
+
+  /*
+   * Children forked together can reseed in the same microsecond.  Mix the
+   * pid into the 16 bits that nr_random_seed() sets to a constant, so that
+   * they still draw different numbers.
+   */
+  rnd->xsubi[0] ^= (unsigned short)pid;
+  rnd->pid = pid;
+}
+
+void nr_random_reseed_if_forked(nr_random_t* rnd) {
+  int pid;
+
+  if (NULL == rnd) {
+    return;
+  }
+
+  pid = nr_getpid();
+  if (pid == rnd->pid) {
+    return;
+  }
+
+  nr_random_seed_for_pid(rnd, nr_get_time(), pid);
 }
 
 unsigned long nr_random_range(nr_random_t* rnd, unsigned long max_exclusive) {

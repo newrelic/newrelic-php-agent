@@ -10,6 +10,10 @@
 # status code. This script will always output the error count on a single line,
 # which can then be displayed in a build script.
 #
+# Valgrind writes one error summary for each process it traces, so the log of
+# a test that forks holds several, in the order the processes exit. The errors
+# in all of them are added up.
+#
 # It is possible to run this script in verbose mode by setting the
 # VALGRIND_VERBOSE environment variable to a non-zero, non-blank value. In this
 # mode, if there are errors, the full Valgrind log file will be output after
@@ -33,6 +37,9 @@ BEGIN {
   # in the BEGIN block breaks processing on at least the OS X awk
   # implementation.
   found_errors = 0
+  malformed = 0
+  total_errors = 0
+  total_contexts = 0
   verbose = 0
   if (ENVIRON["VALGRIND_VERBOSE"]) {
     verbose = 1
@@ -58,27 +65,34 @@ BEGIN {
     errors = substr($0, RSTART, RLENGTH)
 
     split(errors, words, " ")
-    if (words[1] > 0) {
-      print errors, "in", FILENAME
-      found_errors = 1
-      exit 1
-    }
-
-    print errors
-    exit 0
+    total_errors += words[1]
+    total_contexts += words[4]
   } else {
     print "Malformed error summary:", $0
+    malformed = 1
     exit 1
   }
 }
 
 END {
+  if (malformed) {
+    exit 1
+  }
+
   if (0 == found_summary) {
     print "No error summary found"
     exit 1
   }
 
+  if (total_errors > 0) {
+    found_errors = 1
+    print total_errors, "errors from", total_contexts, "contexts in", FILENAME
+  } else {
+    print "0 errors from 0 contexts"
+  }
+
   if (found_errors && verbose) {
     print output
   }
+  exit found_errors
 }
