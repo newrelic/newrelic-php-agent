@@ -689,37 +689,73 @@ static void engine_destroy(void) {
  * two signals it reads: the request URI, which has no leading slash for a
  * worker bootstrap and has one for an HTTP request, and the FRANKENPHP_WORKER
  * environment variable, which is 1 on a worker thread.
+ *
+ * FrankenPHP gives the URI twice, in SG(request_info).request_uri and in
+ * $_SERVER['REQUEST_URI']. Before 1.14.2 they are the same, and the kinds
+ * without a version in their name set both to the URI shown. From 1.14.2 SG's
+ * is SCRIPT_NAME + PATH_INFO, which the _V1142 kinds set apart from $_SERVER's.
  */
 typedef enum {
   RUN_WORKER_BOOTSTRAP,       /* worker.php, FRANKENPHP_WORKER=1 */
   RUN_CLASSIC,                /* /index.php, variable unset */
   RUN_CLASSIC_WORKER_ENV_SET, /* /index.php, FRANKENPHP_WORKER=1 */
   RUN_BOOTSTRAP_URI_NO_ENV,   /* worker.php, variable unset */
-  RUN_NO_SIGNALS              /* no request URI, variable unset */
+  RUN_NO_SIGNALS,             /* no request URI, variable unset */
+  /* SG /index.php, $_SERVER index.php, FRANKENPHP_WORKER=1 */
+  RUN_WORKER_BOOTSTRAP_V1142,
+  /* SG /index.php, $_SERVER /blog, FRANKENPHP_WORKER=1 */
+  RUN_CLASSIC_WORKER_ENV_SET_V1142
 } run_kind_t;
 
 /*
- * Starts a request with the given request URI and FRANKENPHP_WORKER value,
- * either of which may be NULL, with an empty capture and the fake in the given
- * mode.
+ * Starts a request with the given SG(request_info).request_uri,
+ * $_SERVER['REQUEST_URI'] and FRANKENPHP_WORKER value, any of which may be
+ * NULL, with an empty capture and the fake in the given mode.
  *
- * Both signals are set before tlib_php_request_start(). RINIT forces $_SERVER,
- * and the embed SAPI imports the environment into it then (php_embed.c,
- * php_embed_register_variables). Neither SAPI.c nor main.c touches
- * SG(request_info).request_uri, so the test owns it.
+ * Everything is set before tlib_php_request_start(). RINIT forces $_SERVER,
+ * and the embed SAPI builds it from the process environment only, then
+ * (php-src sapi/embed/php_embed.c#L114-L117, php_embed_register_variables),
+ * so $_SERVER's REQUEST_URI and FRANKENPHP_WORKER go in through setenv().
+ * Neither SAPI.c nor main.c touches SG(request_info).request_uri, so the test
+ * owns it.
  */
-static void request_start_with_signals(char* uri,
-                                       const char* worker_env,
-                                       fake_mode_t mode) {
+static void request_start_with_uris(char* uri,
+                                    const char* server_uri,
+                                    const char* worker_env,
+                                    fake_mode_t mode) {
   capture_reset();
   fake_reset(mode);
   SG(request_info).request_uri = uri;
+  if (NULL != server_uri) {
+    setenv("REQUEST_URI", server_uri, 1);
+  } else {
+    unsetenv("REQUEST_URI");
+  }
   if (NULL != worker_env) {
     setenv("FRANKENPHP_WORKER", worker_env, 1);
   } else {
     unsetenv("FRANKENPHP_WORKER");
   }
   tlib_php_request_start();
+}
+
+/* As request_start_with_uris, for a request that has a method. */
+static void request_start_web_with_uris(char* uri,
+                                        const char* server_uri,
+                                        const char* worker_env,
+                                        fake_mode_t mode) {
+  setenv("REQUEST_METHOD", "GET", 1);
+  request_start_with_uris(uri, server_uri, worker_env, mode);
+}
+
+/*
+ * As request_start_with_uris, with the same URI in SG and in $_SERVER, as
+ * before FrankenPHP 1.14.2.
+ */
+static void request_start_with_signals(char* uri,
+                                       const char* worker_env,
+                                       fake_mode_t mode) {
+  request_start_with_uris(uri, uri, worker_env, mode);
 }
 
 /*
@@ -747,6 +783,12 @@ static void request_start_as(run_kind_t kind, fake_mode_t mode) {
       break;
     case RUN_NO_SIGNALS:
       break;
+    case RUN_WORKER_BOOTSTRAP_V1142:
+      request_start_with_uris("/index.php", "index.php", "1", mode);
+      return;
+    case RUN_CLASSIC_WORKER_ENV_SET_V1142:
+      request_start_with_uris("/index.php", "/blog", "1", mode);
+      return;
   }
 
   request_start_with_signals(uri, worker_env, mode);
@@ -775,6 +817,7 @@ static void request_start(fake_mode_t mode) {
 static void request_end(void) {
   tlib_php_request_end();
   SG(request_info).request_uri = NULL;
+  unsetenv("REQUEST_URI");
   unsetenv("FRANKENPHP_WORKER");
   unsetenv("REQUEST_METHOD");
 }
@@ -975,6 +1018,13 @@ static void test_harness_fake_is_wrapped_and_reachable(void) {
 }
 
 /*
+ * $_SERVER['REQUEST_URI'], or 'unset': pass_if_php_string would give
+ * <not a string> for a key that isn't there.
+ */
+#define SERVER_REQUEST_URI_EXPR \
+  "isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : 'unset'"
+
+/*
  * Harness check: a request started as a worker bootstrap has both signals the
  * gate reads, the environment variable in $_SERVER, and request_end takes
  * them away again.
@@ -991,12 +1041,15 @@ static void test_harness_worker_bootstrap_signals(void) {
                      "$_SERVER['FRANKENPHP_WORKER']");
   tlib_pass_if_str_equal("the request URI is the worker script", "worker.php",
                          SG(request_info).request_uri);
+  pass_if_php_string("$_SERVER has the worker script's URI too", "worker.php",
+                     SERVER_REQUEST_URI_EXPR);
 
   request_end();
   tlib_pass_if_null("request_end clears the request URI",
                     SG(request_info).request_uri);
   tlib_pass_if_null("request_end unsets the variable",
                     getenv("FRANKENPHP_WORKER"));
+  tlib_pass_if_null("request_end unsets REQUEST_URI", getenv("REQUEST_URI"));
   engine_destroy();
 }
 
@@ -1010,15 +1063,21 @@ static void test_harness_run_kinds(void) {
     run_kind_t kind;
     const char* name;
     const char* uri;
+    const char* server_uri;
     const char* worker_env;
   } kinds[] = {
-      {RUN_WORKER_BOOTSTRAP, "worker bootstrap", "worker.php", "1"},
-      {RUN_CLASSIC, "classic", "/index.php", "unset"},
-      {RUN_CLASSIC_WORKER_ENV_SET, "classic with the variable", "/index.php",
+      {RUN_WORKER_BOOTSTRAP, "worker bootstrap", "worker.php", "worker.php",
        "1"},
+      {RUN_CLASSIC, "classic", "/index.php", "/index.php", "unset"},
+      {RUN_CLASSIC_WORKER_ENV_SET, "classic with the variable", "/index.php",
+       "/index.php", "1"},
       {RUN_BOOTSTRAP_URI_NO_ENV, "bootstrap URI without the variable",
-       "worker.php", "unset"},
-      {RUN_NO_SIGNALS, "no signals", NULL, "unset"},
+       "worker.php", "worker.php", "unset"},
+      {RUN_NO_SIGNALS, "no signals", NULL, "unset", "unset"},
+      {RUN_WORKER_BOOTSTRAP_V1142, "1.14.2 worker bootstrap", "/index.php",
+       "index.php", "1"},
+      {RUN_CLASSIC_WORKER_ENV_SET_V1142, "1.14.2 classic with the variable",
+       "/index.php", "/blog", "1"},
   };
   const char* method_expr
       = "isset($_SERVER['REQUEST_METHOD']) ? $_SERVER['REQUEST_METHOD'] "
@@ -1034,6 +1093,8 @@ static void test_harness_run_kinds(void) {
 
     snprintf(msg, sizeof(msg), "%s: the request URI", kinds[i].name);
     tlib_pass_if_str_equal(msg, kinds[i].uri, SG(request_info).request_uri);
+    snprintf(msg, sizeof(msg), "%s: $_SERVER['REQUEST_URI']", kinds[i].name);
+    pass_if_php_string(msg, kinds[i].server_uri, SERVER_REQUEST_URI_EXPR);
     snprintf(msg, sizeof(msg), "%s: the variable", kinds[i].name);
     pass_if_php_string(msg, kinds[i].worker_env,
                        "isset($_SERVER['FRANKENPHP_WORKER']) "
@@ -1046,6 +1107,12 @@ static void test_harness_run_kinds(void) {
 
   request_start_web_as(RUN_CLASSIC, FAKE_RETURN_ONLY);
   pass_if_php_string("web variant: a GET", "GET", method_expr);
+  request_end();
+
+  request_start_web_with_uris("/index.php", "index.php", "1", FAKE_RETURN_ONLY);
+  pass_if_php_string("web variant with URIs: a GET", "GET", method_expr);
+  pass_if_php_string("web variant with URIs: $_SERVER['REQUEST_URI']",
+                     "index.php", SERVER_REQUEST_URI_EXPR);
   request_end();
 
   request_start_as(RUN_CLASSIC, FAKE_RETURN_ONLY);
