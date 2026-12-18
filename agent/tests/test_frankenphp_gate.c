@@ -573,49 +573,94 @@ static void test_thread_state_is_per_thread(void) {
 
 typedef struct {
   const char* uri;
+  const char* server_uri;
   const char* env;
   nr_php_frankenphp_run_t expected;
 } classify_row_t;
 
 static void test_classify_run(void) {
   static const classify_row_t rows[] = {
-      /* A bootstrap-shaped URI and FRANKENPHP_WORKER exactly "1". */
-      {"worker.php", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
-      {"public/worker.php", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
-      {"x", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      /*
+       * A bootstrap-shaped URI and FRANKENPHP_WORKER exactly "1". Before
+       * FrankenPHP 1.14.2 both URIs are the same.
+       */
+      {"worker.php", "worker.php", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      {"public/worker.php", "public/worker.php", "1",
+       NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      {"x", "x", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
 
       /* An HTTP request, or a run with no signals at all. */
-      {"/index.php", NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
-      {"*", NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
-      {"", NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
-      {NULL, NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
+      {"/index.php", "/index.php", NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
+      {"*", "*", NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
+      {"", "", NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
+      {NULL, NULL, NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
 
-      /* The variable is "1" but the URI isn't bootstrap-shaped. */
-      {"/index.php", "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
-      {"/", "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
-      {"*", "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
-      {"", "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
-      {NULL, "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
+      /* The variable is "1" but neither URI is bootstrap-shaped. */
+      {"/index.php", "/index.php", "1",
+       NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
+      {"/", "/", "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
+      {"*", "*", "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
+      {"", "", "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
+      {NULL, NULL, "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
 
-      /* The URI is bootstrap-shaped but the variable isn't exactly "1". */
-      {"worker.php", NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
-      {"worker.php", "0", NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
-      {"worker.php", "true", NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
-      {"worker.php", "", NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
-      {"worker.php", " 1", NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
+      /* A URI is bootstrap-shaped but the variable isn't exactly "1". */
+      {"worker.php", "worker.php", NULL,
+       NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
+      {"worker.php", "worker.php", "0",
+       NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
+      {"worker.php", "worker.php", "true",
+       NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
+      {"worker.php", "worker.php", "",
+       NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
+      {"worker.php", "worker.php", " 1",
+       NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
+
+      /*
+       * FrankenPHP 1.14.2: SG is SCRIPT_NAME + PATH_INFO, $_SERVER the base
+       * name.
+       */
+      {"/index.php", "index.php", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      {"/frankenphp-worker.php", "frankenphp-worker.php", "1",
+       NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      {"/worker", "worker", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      {"/my worker.php", "my%20worker.php", "1",
+       NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      /* A worker file directly in /: SCRIPT_NAME is empty. */
+      {"", "index.php", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      /* Defensive: 1.14.2 can't give an absolute path. */
+      {"/app/public/index.php", "index.php", "1",
+       NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      {"/app/public/index.php", NULL, "1",
+       NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
+      /* variables_order without S on 1.14.2: the known gap. */
+      {"/index.php", NULL, NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
+      /*
+       * An env REQUEST_URI replaces $_SERVER's; SG still decides before
+       * 1.14.2.
+       */
+      {"worker.php", "/x", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      {"/index.php", "/x", "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
+      {"/index.php", "x", NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
+      /* Classic on 1.14.2, with and without a misconfigured variable. */
+      {"/index.php", "/blog?p=1", NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
+      {"/index.php", "/blog?p=1", "1",
+       NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
+      /* An empty $_SERVER URI reads like none. */
+      {"/index.php", "", "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
   };
   size_t i;
 
   for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
-    char what[128];
+    char what[160];
 
-    snprintf(what, sizeof(what), "classify_run(uri=%s, env=%s)",
+    snprintf(what, sizeof(what), "classify_run(uri=%s, server=%s, env=%s)",
              NULL == rows[i].uri ? "NULL" : rows[i].uri,
+             NULL == rows[i].server_uri ? "NULL" : rows[i].server_uri,
              NULL == rows[i].env ? "NULL" : rows[i].env);
 
-    tlib_pass_if_int_equal(
-        what, rows[i].expected,
-        nr_php_frankenphp_classify_run(rows[i].uri, rows[i].env));
+    tlib_pass_if_int_equal(what, rows[i].expected,
+                           nr_php_frankenphp_classify_run(
+                               rows[i].uri, rows[i].server_uri, rows[i].env));
   }
 }
 

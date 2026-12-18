@@ -206,11 +206,14 @@ bool nr_php_frankenphp_log_once(nr_php_frankenphp_log_once_t what) {
 }
 
 /*
- * A worker bootstrap's request URI is the worker script's path, as FrankenPHP
- * gives it, so it has no leading slash. An HTTP request's has one, an
- * OPTIONS * request's is *, and an embedding program or a run with no request
- * has an empty one or none. The agent takes those for classic mode, which is
- * the safe direction: the run is recorded as on any other SAPI.
+ * A worker bootstrap's $_SERVER['REQUEST_URI'] is the worker script's base
+ * name, as FrankenPHP gives it, so it has no leading slash. So is its
+ * SG(request_info).request_uri before FrankenPHP 1.14.2. From 1.14.2 that one
+ * is SCRIPT_NAME + PATH_INFO, which has one (php/frankenphp a9ee2e7). An HTTP
+ * request's URI has one, an OPTIONS * request's is *, and an embedding program
+ * or a run with no request has an empty one or none. The agent takes those for
+ * classic mode, which is the safe direction: the run is recorded as on any
+ * other SAPI.
  */
 static bool nr_php_frankenphp_uri_is_bootstrap_shaped(const char* request_uri) {
   if (NULL == request_uri || '\0' == request_uri[0]) {
@@ -222,9 +225,11 @@ static bool nr_php_frankenphp_uri_is_bootstrap_shaped(const char* request_uri) {
 
 nr_php_frankenphp_run_t nr_php_frankenphp_classify_run(
     const char* request_uri,
+    const char* server_request_uri,
     const char* frankenphp_worker) {
   bool bootstrap_shaped
-      = nr_php_frankenphp_uri_is_bootstrap_shaped(request_uri);
+      = nr_php_frankenphp_uri_is_bootstrap_shaped(request_uri)
+        || nr_php_frankenphp_uri_is_bootstrap_shaped(server_request_uri);
   bool worker_env = nr_streq(frankenphp_worker, "1");
 
   if (bootstrap_shaped && worker_env) {
@@ -505,17 +510,17 @@ static nr_php_frankenphp_run_t nr_php_frankenphp_rinit_classify(
 
   if (NULL == worker
       && NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV
-             == nr_php_frankenphp_classify_run(request_uri, NULL)) {
+             == nr_php_frankenphp_classify_run(request_uri, NULL, NULL)) {
     char* env = sapi_getenv(NR_PSTR("FRANKENPHP_WORKER"));
 
-    run = nr_php_frankenphp_classify_run(request_uri, env);
+    run = nr_php_frankenphp_classify_run(request_uri, NULL, env);
     if (NULL != env) {
       efree(env);
     }
     return run;
   }
 
-  run = nr_php_frankenphp_classify_run(request_uri, worker);
+  run = nr_php_frankenphp_classify_run(request_uri, NULL, worker);
   nr_free(worker);
   return run;
 }
