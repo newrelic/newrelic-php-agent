@@ -352,9 +352,11 @@ typedef enum {
  *           First it drops the last script run's outcome, and the metrics
  *           that are still pending from it, which no transaction consumed.
  *
- *           The run is classified once, from the request URI and the
+ *           The run is classified once, from the two request URIs,
+ *           SG(request_info).request_uri and $_SERVER['REQUEST_URI'], and the
  *           FRANKENPHP_WORKER variable, and the answer is kept until
- *           RSHUTDOWN. A worker bootstrap makes the thread a worker thread,
+ *           RSHUTDOWN, with both URIs. Both URIs and the answer are logged at
+ *           verbosedebug. A worker bootstrap makes the thread a worker thread,
  *           and decides its mode from the setting and the version. Unless the
  *           mode is off, its transaction is named as the bootstrap and made a
  *           background job as soon as it begins. Every other run is classic
@@ -416,13 +418,13 @@ extern nr_php_frankenphp_outcome_t nr_php_frankenphp_thread_outcome(void);
  *           Unless the mode is off, it also makes the detected-late metric
  *           pending, for the next transaction the thread sends. Whatever the
  *           mode, it logs a warning, once per MINIT, with what RINIT saw:
- *           the run's classification and the request URI.
+ *           the run's classification and the two request URIs.
  */
 extern void nr_php_frankenphp_confirm_worker_thread(void);
 
 /*
  * Purpose : Forget what RINIT learned about the current thread: its role and
- *           mode, the run's classification and the request URI.
+ *           mode, the run's classification and the two request URIs.
  *
  *           The outcome and the pending metrics are kept: a transaction still
  *           open when the script run ends is sent after RSHUTDOWN, and carries

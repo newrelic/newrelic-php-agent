@@ -984,9 +984,24 @@ static bool detected_late_pending(void) {
  * The warning that RINIT took a worker thread for classic mode, for a run
  * with a worker script's URI and without FRANKENPHP_WORKER.
  */
-#define DETECTED_LATE_WARNING                                         \
-  "RINIT took a FrankenPHP worker thread for classic mode (a worker " \
-  "script's URI without FRANKENPHP_WORKER=1, request URI 'worker.php')"
+#define DETECTED_LATE_WARNING                                            \
+  "RINIT took a FrankenPHP worker thread for classic mode (a worker "    \
+  "script's URI without FRANKENPHP_WORKER=1, request URI 'worker.php', " \
+  "$_SERVER['REQUEST_URI'] 'worker.php')"
+
+/* The info line for FRANKENPHP_WORKER=1 on a URI that isn't a worker's. */
+#define WORKER_ENV_SET_INFO                                                  \
+  "info: FRANKENPHP_WORKER is 1 for a request that isn't a worker script's " \
+  "bootstrap; the agent takes it for classic mode\n"
+
+/*
+ * The info line for a worker script's URI without FRANKENPHP_WORKER, to fill
+ * with the SG and the $_SERVER request URI.
+ */
+#define NO_WORKER_ENV_INFO_FORMAT                                          \
+  "info: the request URI '%s' ($_SERVER['REQUEST_URI'] '%s') looks like "  \
+  "a worker script's, but FRANKENPHP_WORKER isn't 1; the agent takes the " \
+  "script run for classic mode\n"
 /* }}} */
 
 /*
@@ -1777,15 +1792,11 @@ static void test_classic_runs_keep_their_transaction(void) {
  * show.
  */
 static void test_signal_disagreement_logged_once(void) {
-  static const char worker_env_set[]
-      = "info: FRANKENPHP_WORKER is 1 for a request that isn't a worker "
-        "script's bootstrap; the agent takes it for classic mode\n";
-  static const char no_worker_env_format[]
-      = "info: the request URI '%s' looks like a worker script's, but "
-        "FRANKENPHP_WORKER isn't 1; the agent takes the script run for "
-        "classic mode\n";
-  char* no_worker_env = nr_formatf(no_worker_env_format, "worker.php");
-  char* no_worker_env_again = nr_formatf(no_worker_env_format, "other.php");
+  static const char worker_env_set[] = WORKER_ENV_SET_INFO;
+  char* no_worker_env
+      = nr_formatf(NO_WORKER_ENV_INFO_FORMAT, "worker.php", "worker.php");
+  char* no_worker_env_again
+      = nr_formatf(NO_WORKER_ENV_INFO_FORMAT, "other.php", "other.php");
 
   /* FRANKENPHP_WORKER with an HTTP request's URI. */
   engine_create("");
@@ -1890,11 +1901,13 @@ static char* counting_sapi_getenv(const char* name NRUNUSED,
 }
 
 /*
- * On FrankenPHP sapi_getenv() is a call into Go, too costly for every
- * classic-mode RINIT, so RINIT reads the SAPI's environment only for a worker
- * script's URI. With variables_order=EGPC $_SERVER never has
- * FRANKENPHP_WORKER, so any other run would read it too if the URI didn't
- * decide first.
+ * On FrankenPHP v1.11.x sapi_getenv() is a call into Go, too costly for every
+ * classic-mode RINIT; from v1.12.4 it is a C hash lookup. RINIT reads the
+ * SAPI's environment only for a worker script's URI. With
+ * variables_order=EGPC $_SERVER never has FRANKENPHP_WORKER, so any other run
+ * would read it too if the URI didn't decide first. $_SERVER has no
+ * REQUEST_URI then either, so a 1.14.2 run's input is the same as
+ * RUN_CLASSIC's.
  */
 static void test_sapi_getenv_only_for_bootstrap_uri(void) {
   static const struct {
@@ -5092,7 +5105,8 @@ static void test_detected_late_whatever_rinit_saw(void) {
     const char* label = kinds[i].label;
     char* warning = nr_formatf(
         "warning: RINIT took a FrankenPHP worker thread for classic mode (%s, "
-        "request URI '/index.php'); the agent records it as a worker thread "
+        "request URI '/index.php', $_SERVER['REQUEST_URI'] '/index.php'); "
+        "the agent records it as a worker thread "
         "from now on. The signals that FrankenPHP gives for a worker script "
         "may have changed\n",
         kinds[i].signals);
@@ -5139,6 +5153,225 @@ static void test_detected_late_whatever_rinit_saw(void) {
     engine_destroy();
     nr_free(warning);
   }
+}
+
+/*
+ * FrankenPHP 1.14.2 gives a worker bootstrap SCRIPT_NAME + PATH_INFO in
+ * SG(request_info).request_uri, and the worker script's base name in
+ * $_SERVER['REQUEST_URI']. RINIT recognises the bootstrap from $_SERVER's,
+ * whatever the worker script is called, so nothing is detected late. The last
+ * two cases check RINIT only: a worker file directly in /, whose SCRIPT_NAME
+ * is empty, and an absolute path, which 1.14.2 can't give but which is tested
+ * defensively.
+ */
+static void test_bootstrap_v1142_recognised_at_rinit(void) {
+  static const struct {
+    char* uri;
+    const char* server_uri;
+    bool calls;
+  } cases[] = {
+      {"/index.php", "index.php", true},
+      {"/frankenphp-worker.php", "frankenphp-worker.php", true},
+      {"/worker", "worker", true},
+      {"/my worker.php", "my%20worker.php", true},
+      {"", "index.php", false},
+      {"/app/public/index.php", "index.php", false},
+  };
+  size_t i;
+
+  for (i = 0; i < CASE_COUNT(cases); i++) {
+    const char* uri = cases[i].uri;
+    char msg[160];
+    size_t t;
+
+    engine_create("");
+    request_start_web_with_uris(cases[i].uri, cases[i].server_uri, "1",
+                                FAKE_CALL);
+
+    snprintf(msg, sizeof(msg),
+             "1.14.2 bootstrap '%s': a worker thread at RINIT", uri);
+    tlib_pass_if_int_equal(msg, NR_PHP_FRANKENPHP_THREAD_WORKER,
+                           nr_php_frankenphp_thread_role());
+    snprintf(msg, sizeof(msg), "1.14.2 bootstrap '%s': named at RINIT", uri);
+    tlib_pass_if_not_null(msg, NRPRG(txn));
+    if (NULL != NRPRG(txn)) {
+      tlib_pass_if_str_equal(msg, "frankenphp/worker/bootstrap",
+                             NRPRG(txn)->path);
+    }
+
+    if (cases[i].calls) {
+      tlib_php_request_eval(two_counted_calls);
+      snprintf(msg, sizeof(msg), "1.14.2 bootstrap '%s': the bootstrap first",
+               uri);
+      tlib_pass_if_true(msg, captured_count > 0, "captured_count=%zu",
+                        captured_count);
+      if (captured_count > 0) {
+        tlib_pass_if_str_equal(msg, BOOTSTRAP_TXN_NAME, captured[0].name);
+      }
+    }
+
+    request_end();
+    for (t = 0; t < captured_count; t++) {
+      snprintf(msg, sizeof(msg),
+               "1.14.2 bootstrap '%s': no detectedLate in [%zu]", uri, t);
+      pass_if_lacks(msg, &captured[t], NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+    }
+    snprintf(msg, sizeof(msg), "1.14.2 bootstrap '%s': no warning", uri);
+    tlib_pass_if_size_t_equal(
+        msg, 0, log_count("RINIT took a FrankenPHP worker thread"));
+    engine_destroy();
+  }
+}
+
+/*
+ * On FrankenPHP 1.14.2 a classic-mode request has a leading slash in both
+ * URIs, so it stays classic, with FRANKENPHP_WORKER misconfigured too. The
+ * role is read before pass_if_classic_run_keeps_its_transaction(), which ends
+ * the request, and each case has its own engine, so that its lines are its
+ * own.
+ */
+static void test_classic_v1142_stays_classic(void) {
+  engine_create("");
+  request_start_as(RUN_CLASSIC_WORKER_ENV_SET_V1142, FAKE_THROW_NOT_WORKER);
+  tlib_pass_if_int_equal("1.14.2 classic with the variable: classic at RINIT",
+                         NR_PHP_FRANKENPHP_THREAD_CLASSIC,
+                         nr_php_frankenphp_thread_role());
+  pass_if_classic_run_keeps_its_transaction("1.14.2 classic with the variable");
+  tlib_pass_if_size_t_equal(
+      "1.14.2 classic with the variable: the info line, once", 1,
+      log_count(WORKER_ENV_SET_INFO));
+  engine_destroy();
+
+  engine_create("");
+  request_start_with_uris("/index.php", "/blog", NULL, FAKE_THROW_NOT_WORKER);
+  tlib_pass_if_int_equal("1.14.2 classic: classic at RINIT",
+                         NR_PHP_FRANKENPHP_THREAD_CLASSIC,
+                         nr_php_frankenphp_thread_role());
+  pass_if_classic_run_keeps_its_transaction("1.14.2 classic");
+  tlib_pass_if_size_t_equal("1.14.2 classic: nothing about the variable", 0,
+                            log_count("FRANKENPHP_WORKER is 1"));
+  tlib_pass_if_size_t_equal("1.14.2 classic: nothing about the URI", 0,
+                            log_count("looks like a worker script's"));
+  engine_destroy();
+}
+
+/*
+ * A php_server or worker env directive can replace $_SERVER['REQUEST_URI'].
+ * Before FrankenPHP 1.14.2 SG(request_info).request_uri still has the
+ * bootstrap shape, so RINIT still recognises the bootstrap.
+ */
+static void test_env_override_before_v1142(void) {
+  engine_create("");
+  request_start_with_uris("worker.php", "/x", "1", FAKE_RETURN_ONLY);
+  tlib_pass_if_int_equal("env override: a worker thread at RINIT",
+                         NR_PHP_FRANKENPHP_THREAD_WORKER,
+                         nr_php_frankenphp_thread_role());
+  tlib_pass_if_not_null("env override: a transaction", NRPRG(txn));
+  if (NULL != NRPRG(txn)) {
+    tlib_pass_if_str_equal("env override: named as the bootstrap at RINIT",
+                           "frankenphp/worker/bootstrap", NRPRG(txn)->path);
+  }
+  request_end();
+  engine_destroy();
+}
+
+/*
+ * Only $_SERVER['REQUEST_URI'] has the bootstrap shape, as with an env
+ * REQUEST_URI without a leading slash, and FRANKENPHP_WORKER isn't set. The
+ * run is classic mode, and the info line names both URIs.
+ */
+static void test_server_uri_without_variable_logged(void) {
+  char* info = nr_formatf(NO_WORKER_ENV_INFO_FORMAT, "/index.php", "x");
+
+  engine_create("");
+  request_start_with_uris("/index.php", "x", NULL, FAKE_THROW_NOT_WORKER);
+  tlib_pass_if_int_equal("$_SERVER URI without the variable: classic at RINIT",
+                         NR_PHP_FRANKENPHP_THREAD_CLASSIC,
+                         nr_php_frankenphp_thread_role());
+  pass_if_classic_run_keeps_its_transaction(
+      "$_SERVER URI without the variable");
+  tlib_pass_if_size_t_equal(
+      "$_SERVER URI without the variable: the info line names both URIs", 1,
+      log_count(info));
+  engine_destroy();
+  nr_free(info);
+}
+
+/*
+ * The known gap: with variables_order lacking S, $_SERVER is empty, and on
+ * FrankenPHP 1.14.2 SG(request_info).request_uri has a leading slash. Neither
+ * URI has the bootstrap shape, so RINIT doesn't ask sapi_getenv(), although
+ * it would read FRANKENPHP_WORKER=1 there, and takes the bootstrap for
+ * classic mode. The first call confirms the worker thread, and the canary
+ * fires.
+ */
+static void test_canary_v1142_without_s(void) {
+  static const char warning[]
+      = "warning: RINIT took a FrankenPHP worker thread for classic mode "
+        "(neither signal, request URI '/index.php', $_SERVER['REQUEST_URI'] "
+        "'')";
+  char* (*saved_getenv)(const char* name, size_t name_len) = NULL;
+
+  engine_create("variables_order=EGPC\n");
+  saved_getenv = sapi_module.getenv;
+  sapi_module.getenv = fake_sapi_getenv;
+
+  request_start_with_uris("/index.php", NULL, NULL, FAKE_CALL);
+  tlib_pass_if_int_equal("1.14.2 without S: classic at RINIT",
+                         NR_PHP_FRANKENPHP_THREAD_CLASSIC,
+                         nr_php_frankenphp_thread_role());
+  tlib_php_request_eval(two_counted_calls);
+  tlib_pass_if_int_equal("1.14.2 without S: a worker thread after the calls",
+                         NR_PHP_FRANKENPHP_THREAD_WORKER,
+                         nr_php_frankenphp_thread_role());
+  tlib_pass_if_true("1.14.2 without S: a transaction sent", captured_count > 0,
+                    "captured_count=%zu", captured_count);
+  if (captured_count > 0) {
+    pass_if_carries_once("1.14.2 without S: detectedLate on the first",
+                         &captured[0], NR_PHP_FRANKENPHP_METRIC_DETECTED_LATE);
+  }
+  tlib_pass_if_size_t_equal("1.14.2 without S: the warning, once", 1,
+                            log_count(warning));
+
+  request_end();
+  sapi_module.getenv = saved_getenv;
+  engine_destroy();
+}
+
+/*
+ * Every RINIT logs, at verbosedebug, both URIs and what it made of them.
+ * Each line is the run's own: the second run has no $_SERVER URI, and shows
+ * none rather than the first run's. The URIs are logged without a query
+ * string, a fragment or ; parameters, as the agent stores a request URI.
+ */
+static void test_rinit_logs_both_uris(void) {
+  engine_create("");
+  request_start_as(RUN_WORKER_BOOTSTRAP_V1142, FAKE_RETURN_ONLY);
+  request_end();
+  request_start_with_uris("/index.php", NULL, NULL, FAKE_RETURN_ONLY);
+  request_end();
+  request_start_with_uris("/blog?token=secret", "/blog;s=1?token=secret#x",
+                          NULL, FAKE_RETURN_ONLY);
+  request_end();
+
+  tlib_pass_if_size_t_equal(
+      "RINIT log: the 1.14.2 bootstrap", 1,
+      log_count("FrankenPHP RINIT saw both signals (request URI '/index.php', "
+                "$_SERVER['REQUEST_URI'] 'index.php'); the script run is a "
+                "worker bootstrap"));
+  tlib_pass_if_size_t_equal(
+      "RINIT log: no $_SERVER URI", 1,
+      log_count("FrankenPHP RINIT saw neither signal (request URI "
+                "'/index.php', $_SERVER['REQUEST_URI'] ''); the script run "
+                "is classic mode"));
+  tlib_pass_if_size_t_equal(
+      "RINIT log: URIs without their query", 1,
+      log_count("FrankenPHP RINIT saw neither signal (request URI '/blog', "
+                "$_SERVER['REQUEST_URI'] '/blog'); the script run is classic "
+                "mode"));
+  tlib_pass_if_size_t_equal("RINIT log: no query string", 0,
+                            log_count("token=secret"));
+  engine_destroy();
 }
 
 /*
@@ -5444,6 +5677,12 @@ void test_main(void* p NRUNUSED) {
   test_pending_flags_survive_failed_send();
   test_canary_bootstrap_uri_without_env();
   test_detected_late_whatever_rinit_saw();
+  test_bootstrap_v1142_recognised_at_rinit();
+  test_classic_v1142_stays_classic();
+  test_env_override_before_v1142();
+  test_server_uri_without_variable_logged();
+  test_canary_v1142_without_s();
+  test_rinit_logs_both_uris();
   test_canary_after_set_appname();
   test_canary_named_bootstrap();
   test_canary_without_rinit_txn();

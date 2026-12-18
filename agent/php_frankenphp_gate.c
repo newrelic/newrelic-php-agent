@@ -318,8 +318,8 @@ nr_php_frankenphp_mode_t nr_php_frankenphp_mode_for(
 }
 
 /*
- * How many bytes of the request URI seen at RINIT the gate keeps, with the
- * terminating NUL. The URI is only logged, so a cut one still says enough.
+ * How many bytes of each request URI seen at RINIT the gate keeps, with the
+ * terminating NUL. The URIs are only logged, so a cut one still says enough.
  */
 #define NR_PHP_FRANKENPHP_RINIT_URI_SIZE 256
 
@@ -337,11 +337,14 @@ typedef struct {
   nr_php_frankenphp_mode_t mode;
   nr_php_frankenphp_run_t run;
   /*
-   * The request URI seen at RINIT, truncated, and empty when there was none.
-   * It is kept whatever its shape, because SG(request_info) can't be read
-   * later instead: FrankenPHP updates it for each worker request.
+   * The two request URIs seen at RINIT, SG(request_info).request_uri and
+   * $_SERVER['REQUEST_URI'], as nr_php_frankenphp_keep_uri() keeps them:
+   * without a query string, truncated, and empty when there was none. They
+   * are kept whatever their shape, because neither can be read later instead:
+   * FrankenPHP updates both for each worker request.
    */
   char rinit_uri[NR_PHP_FRANKENPHP_RINIT_URI_SIZE];
+  char rinit_server_uri[NR_PHP_FRANKENPHP_RINIT_URI_SIZE];
   /*
    * The outcome metrics that every transaction the thread sends carries,
    * decided with the mode. The version metric, which every FrankenPHP
@@ -366,6 +369,7 @@ static nrt_thread_local nr_php_frankenphp_thread_t nr_php_frankenphp_thread
        .mode = NR_PHP_FRANKENPHP_MODE_INSTRUMENTED,
        .run = NR_PHP_FRANKENPHP_RUN_CLASSIC,
        .rinit_uri = "",
+       .rinit_server_uri = "",
        .outcome = NR_PHP_FRANKENPHP_OUTCOME_NONE,
        .pending = 0};
 
@@ -494,39 +498,85 @@ static void nr_php_frankenphp_decide_mode(void) {
 }
 
 /*
- * Classifies the script run from the request URI and FRANKENPHP_WORKER.
+ * Says, for the log lines about what RINIT saw, which signals that was.
+ */
+static const char* nr_php_frankenphp_run_signals(nr_php_frankenphp_run_t run) {
+  switch (run) {
+    case NR_PHP_FRANKENPHP_RUN_BOOTSTRAP:
+      return "both signals";
+    case NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET:
+      return "FRANKENPHP_WORKER=1 without a worker script's URI";
+    case NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV:
+      return "a worker script's URI without FRANKENPHP_WORKER=1";
+    case NR_PHP_FRANKENPHP_RUN_CLASSIC:
+      break;
+  }
+
+  return "neither signal";
+}
+
+/*
+ * Keeps a request URI seen at RINIT for the log lines. It is cut at its first
+ * ?, # or ;, as nr_txn_set_request_uri() stores a URI, so that no query
+ * string reaches the log, and truncated to the buffer. NULL keeps an empty
+ * one.
+ */
+static void nr_php_frankenphp_keep_uri(char* dest,
+                                       size_t size,
+                                       const char* uri) {
+  size_t len = (size_t)nr_strcspn(uri, "?#;");
+
+  if (0 == size) {
+    return;
+  }
+
+  if (len >= size) {
+    len = size - 1;
+  }
+
+  if (len > 0) {
+    nr_memcpy(dest, uri, len);
+  }
+  dest[len] = '\0';
+}
+
+/*
+ * Classifies the script run from the two request URIs and FRANKENPHP_WORKER.
  *
- * The variable is read from $_SERVER first. Only when it isn't there and the
- * URI is bootstrap-shaped is it read from the SAPI's environment, the one case
- * in which it can make the run a worker bootstrap. Skipping it otherwise can
- * only miss the info line for FRANKENPHP_WORKER=1 on a URI that isn't
- * bootstrap-shaped. On FrankenPHP v1.11.2 sapi_getenv() is a call into Go,
- * too costly for every classic-mode RINIT.
+ * The variable is read from $_SERVER first. Only when it isn't there and
+ * either URI is bootstrap-shaped is it read from the SAPI's environment, the
+ * one case in which it can make the run a worker bootstrap. Skipping it
+ * otherwise can only miss the info line for FRANKENPHP_WORKER=1 on URIs that
+ * aren't bootstrap-shaped. On FrankenPHP v1.11.x sapi_getenv() is a call into
+ * Go, too costly for every classic-mode RINIT.
  */
 static nr_php_frankenphp_run_t nr_php_frankenphp_rinit_classify(
-    const char* request_uri) {
+    const char* request_uri,
+    const char* server_request_uri) {
   char* worker = nr_php_get_server_global("FRANKENPHP_WORKER");
   nr_php_frankenphp_run_t run;
 
   if (NULL == worker
       && NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV
-             == nr_php_frankenphp_classify_run(request_uri, NULL, NULL)) {
+             == nr_php_frankenphp_classify_run(request_uri, server_request_uri,
+                                               NULL)) {
     char* env = sapi_getenv(NR_PSTR("FRANKENPHP_WORKER"));
 
-    run = nr_php_frankenphp_classify_run(request_uri, NULL, env);
+    run = nr_php_frankenphp_classify_run(request_uri, server_request_uri, env);
     if (NULL != env) {
       efree(env);
     }
     return run;
   }
 
-  run = nr_php_frankenphp_classify_run(request_uri, NULL, worker);
+  run = nr_php_frankenphp_classify_run(request_uri, server_request_uri, worker);
   nr_free(worker);
   return run;
 }
 
 void nr_php_frankenphp_rinit(void) {
   const char* request_uri = SG(request_info).request_uri;
+  char* server_request_uri = nr_php_get_server_global("REQUEST_URI");
 
   /*
    * The last script run's outcome, and what it left pending that no
@@ -536,9 +586,30 @@ void nr_php_frankenphp_rinit(void) {
   nr_php_frankenphp_thread.outcome = NR_PHP_FRANKENPHP_OUTCOME_NONE;
   nr_php_frankenphp_thread.pending = 0;
 
-  nr_php_frankenphp_thread.run = nr_php_frankenphp_rinit_classify(request_uri);
-  nr_strlcpy(nr_php_frankenphp_thread.rinit_uri, request_uri,
-             sizeof(nr_php_frankenphp_thread.rinit_uri));
+  /*
+   * The run is classified from the URIs as they are, and only then are they
+   * cut for the log lines.
+   */
+  nr_php_frankenphp_thread.run
+      = nr_php_frankenphp_rinit_classify(request_uri, server_request_uri);
+  nr_php_frankenphp_keep_uri(nr_php_frankenphp_thread.rinit_uri,
+                             sizeof(nr_php_frankenphp_thread.rinit_uri),
+                             request_uri);
+  nr_php_frankenphp_keep_uri(nr_php_frankenphp_thread.rinit_server_uri,
+                             sizeof(nr_php_frankenphp_thread.rinit_server_uri),
+                             server_request_uri);
+  nr_free(server_request_uri);
+
+  nrl_verbosedebug(
+      NRL_INIT,
+      "FrankenPHP RINIT saw " NRP_FMT_UQ " (request URI " NRP_FMT
+      ", $_SERVER['REQUEST_URI'] " NRP_FMT "); the script run is " NRP_FMT_UQ,
+      NRP_CONFIG(nr_php_frankenphp_run_signals(nr_php_frankenphp_thread.run)),
+      NRP_URL(nr_php_frankenphp_thread.rinit_uri),
+      NRP_URL(nr_php_frankenphp_thread.rinit_server_uri),
+      NRP_CONFIG(NR_PHP_FRANKENPHP_RUN_BOOTSTRAP == nr_php_frankenphp_thread.run
+                     ? "a worker bootstrap"
+                     : "classic mode"));
 
   switch (nr_php_frankenphp_thread.run) {
     case NR_PHP_FRANKENPHP_RUN_BOOTSTRAP:
@@ -579,10 +650,11 @@ void nr_php_frankenphp_rinit(void) {
     case NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV:
       if (nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_NO_WORKER_ENV)) {
         nrl_info(NRL_INIT,
-                 "the request URI " NRP_FMT
-                 " looks like a worker script's, but FRANKENPHP_WORKER isn't "
+                 "the request URI " NRP_FMT " ($_SERVER['REQUEST_URI'] " NRP_FMT
+                 ") looks like a worker script's, but FRANKENPHP_WORKER isn't "
                  "1; the agent takes the script run for classic mode",
-                 NRP_URL(nr_php_frankenphp_thread.rinit_uri));
+                 NRP_URL(nr_php_frankenphp_thread.rinit_uri),
+                 NRP_URL(nr_php_frankenphp_thread.rinit_server_uri));
       }
       break;
 
@@ -606,25 +678,6 @@ nr_php_frankenphp_outcome_t nr_php_frankenphp_thread_outcome(void) {
   return nr_php_frankenphp_thread.outcome;
 }
 
-/*
- * Says, for the warning that RINIT missed a worker thread, which signals RINIT
- * saw.
- */
-static const char* nr_php_frankenphp_run_signals(nr_php_frankenphp_run_t run) {
-  switch (run) {
-    case NR_PHP_FRANKENPHP_RUN_BOOTSTRAP:
-      return "both signals";
-    case NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET:
-      return "FRANKENPHP_WORKER=1 without a worker script's URI";
-    case NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV:
-      return "a worker script's URI without FRANKENPHP_WORKER=1";
-    case NR_PHP_FRANKENPHP_RUN_CLASSIC:
-      break;
-  }
-
-  return "neither signal";
-}
-
 void nr_php_frankenphp_confirm_worker_thread(void) {
   nr_php_frankenphp_thread.role = NR_PHP_FRANKENPHP_THREAD_WORKER;
   nr_php_frankenphp_decide_mode();
@@ -634,8 +687,8 @@ void nr_php_frankenphp_confirm_worker_thread(void) {
    * reads from FrankenPHP has drifted. The metric goes on the next
    * transaction the thread sends, unless the mode is off, under which the
    * thread sends none. The warning is logged whatever the mode, and names
-   * what RINIT saw: the URI it kept, because FrankenPHP updates
-   * SG(request_info) for each worker request.
+   * what RINIT saw: the two URIs it kept, because FrankenPHP updates both for
+   * each worker request. With both in one line, a drift in either shows.
    */
   if (NR_PHP_FRANKENPHP_MODE_OFF != nr_php_frankenphp_thread.mode) {
     nr_php_frankenphp_thread.pending |= NR_PHP_FRANKENPHP_PENDING_DETECTED_LATE;
@@ -644,11 +697,12 @@ void nr_php_frankenphp_confirm_worker_thread(void) {
     nrl_warning(
         NRL_INIT,
         "RINIT took a FrankenPHP worker thread for classic mode (" NRP_FMT_UQ
-        ", request URI " NRP_FMT
+        ", request URI " NRP_FMT ", $_SERVER['REQUEST_URI'] " NRP_FMT
         "); the agent records it as a worker thread from now on. The signals "
         "that FrankenPHP gives for a worker script may have changed",
         NRP_CONFIG(nr_php_frankenphp_run_signals(nr_php_frankenphp_thread.run)),
-        NRP_URL(nr_php_frankenphp_thread.rinit_uri));
+        NRP_URL(nr_php_frankenphp_thread.rinit_uri),
+        NRP_URL(nr_php_frankenphp_thread.rinit_server_uri));
   }
 }
 
@@ -661,6 +715,7 @@ void nr_php_frankenphp_gate_rshutdown(void) {
   nr_php_frankenphp_thread.mode = NR_PHP_FRANKENPHP_MODE_INSTRUMENTED;
   nr_php_frankenphp_thread.run = NR_PHP_FRANKENPHP_RUN_CLASSIC;
   nr_php_frankenphp_thread.rinit_uri[0] = '\0';
+  nr_php_frankenphp_thread.rinit_server_uri[0] = '\0';
 }
 
 unsigned nr_php_frankenphp_thread_pending_metrics(void) {
