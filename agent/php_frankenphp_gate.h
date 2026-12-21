@@ -354,15 +354,16 @@ typedef enum {
  *
  *           The run is classified once, from the two request URIs,
  *           SG(request_info).request_uri and $_SERVER['REQUEST_URI'], and the
- *           FRANKENPHP_WORKER variable, and the answer is kept until
- *           RSHUTDOWN, with both URIs. Both URIs and the answer are logged at
- *           verbosedebug. A worker bootstrap makes the thread a worker thread,
- *           and decides its mode from the setting and the version. Unless the
- *           mode is off, its transaction is named as the bootstrap and made a
- *           background job as soon as it begins. Every other run is classic
- *           mode, and its transaction begins as on any other SAPI. Each of
- *           the two ways in which the signals can disagree is logged once per
- *           MINIT.
+ *           FRANKENPHP_WORKER variable, and the classification is kept until
+ *           RSHUTDOWN, with both URIs, cut at the first ?, # or ;, with
+ *           control bytes as ? and truncated. Both URIs and the
+ *           classification are logged at verbosedebug. A worker bootstrap
+ *           makes the thread a worker thread, and decides its mode from the
+ *           setting and the version. Unless the mode is off, its transaction
+ *           is named as the bootstrap and made a background job as soon as it
+ *           begins. Every other run is classic mode, and its transaction
+ *           begins as on any other SAPI. Each of the two ways in which the
+ *           signals can disagree is logged once per MINIT.
  */
 extern void nr_php_frankenphp_rinit(void);
 

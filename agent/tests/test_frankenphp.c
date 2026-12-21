@@ -687,8 +687,9 @@ static void engine_destroy(void) {
 /*
  * The kinds of script run the agent has to tell apart at RINIT. Each sets the
  * two signals it reads: the request URI, which has no leading slash for a
- * worker bootstrap and has one for an HTTP request, and the FRANKENPHP_WORKER
- * environment variable, which is 1 on a worker thread.
+ * worker bootstrap, in $_SERVER and before 1.14.2 in SG too, and has one for an
+ * HTTP request, and the FRANKENPHP_WORKER environment variable, which is 1 on
+ * a worker thread.
  *
  * FrankenPHP gives the URI twice, in SG(request_info).request_uri and in
  * $_SERVER['REQUEST_URI']. Before 1.14.2 they are the same, and the kinds
@@ -713,10 +714,11 @@ typedef enum {
  * NULL, with an empty capture and the fake in the given mode.
  *
  * Everything is set before tlib_php_request_start(). RINIT forces $_SERVER,
- * and the embed SAPI builds it from the process environment only, then
- * (php-src sapi/embed/php_embed.c#L114-L117, php_embed_register_variables),
- * so $_SERVER's REQUEST_URI and FRANKENPHP_WORKER go in through setenv().
- * Neither SAPI.c nor main.c touches SG(request_info).request_uri, so the test
+ * and the embed SAPI builds it from the process environment only
+ * (php_embed_register_variables):
+ * https://github.com/php/php-src/blob/php-8.3.37/sapi/embed/php_embed.c#L114-L117
+ * So $_SERVER's REQUEST_URI and FRANKENPHP_WORKER go in through setenv().
+ * Neither SAPI.c nor main.c writes SG(request_info).request_uri, so the test
  * owns it.
  */
 static void request_start_with_uris(char* uri,
@@ -1901,13 +1903,13 @@ static char* counting_sapi_getenv(const char* name NRUNUSED,
 }
 
 /*
- * On FrankenPHP v1.11.x sapi_getenv() is a call into Go, too costly for every
- * classic-mode RINIT; from v1.12.4 it is a C hash lookup. RINIT reads the
- * SAPI's environment only for a worker script's URI. With
+ * Before FrankenPHP v1.12.0 sapi_getenv() is a call into Go, too costly for
+ * every classic-mode RINIT; from v1.12.0 it is a C hash lookup. RINIT reads the
+ * SAPI's environment only when a URI has a worker script's shape. With
  * variables_order=EGPC $_SERVER never has FRANKENPHP_WORKER, so any other run
- * would read it too if the URI didn't decide first. $_SERVER has no
- * REQUEST_URI then either, so a 1.14.2 run's input is the same as
- * RUN_CLASSIC's.
+ * would read it too if the URIs didn't decide first. $_SERVER has no
+ * REQUEST_URI then either, so a 1.14.2 run looks the same as RUN_CLASSIC here,
+ * and the table needs no row for it. The next test gives $_SERVER one.
  */
 static void test_sapi_getenv_only_for_bootstrap_uri(void) {
   static const struct {
@@ -1943,6 +1945,64 @@ static void test_sapi_getenv_only_for_bootstrap_uri(void) {
   request_start_with_signals("*", NULL, FAKE_RETURN_ONLY);
   tlib_pass_if_int_equal("sapi_getenv, OPTIONS *: reads at RINIT", 0,
                          sapi_getenv_calls);
+  request_end();
+
+  sapi_module.getenv = saved_getenv;
+  engine_destroy();
+}
+
+/*
+ * With S in variables_order $_SERVER has REQUEST_URI, so the SAPI's
+ * environment is read when either URI has a worker script's shape, and not
+ * otherwise. FRANKENPHP_WORKER isn't in the process environment here, so
+ * $_SERVER never has it, and only the SAPI's environment can say 1.
+ */
+static void test_sapi_getenv_for_either_uri(void) {
+  static const struct {
+    const char* label;
+    char* uri;
+    const char* server_uri;
+    int expected;
+  } cases[] = {
+      {"1.14.2 bootstrap", "/index.php", "index.php", 1},
+      {"1.14.2 classic", "/index.php", "/blog", 0},
+      {"bootstrap shape in SG only", "worker.php", "/x", 1},
+      {"bootstrap shape in $_SERVER only", "/index.php", "x", 1},
+  };
+  char* (*saved_getenv)(const char* name, size_t name_len) = NULL;
+  size_t i;
+
+  engine_create("");
+  saved_getenv = sapi_module.getenv;
+
+  sapi_module.getenv = counting_sapi_getenv;
+  for (i = 0; i < CASE_COUNT(cases); i++) {
+    char msg[128];
+
+    sapi_getenv_calls = 0;
+    request_start_with_uris(cases[i].uri, cases[i].server_uri, NULL,
+                            FAKE_RETURN_ONLY);
+    snprintf(msg, sizeof(msg), "sapi_getenv, %s: reads at RINIT",
+             cases[i].label);
+    tlib_pass_if_int_equal(msg, cases[i].expected, sapi_getenv_calls);
+    request_end();
+  }
+
+  sapi_module.getenv = fake_sapi_getenv;
+  request_start_with_uris("/index.php", "index.php", NULL, FAKE_RETURN_ONLY);
+  pass_if_php_string(
+      "1.14.2 getenv fallback: $_SERVER doesn't have the variable", "unset",
+      "isset($_SERVER['FRANKENPHP_WORKER']) "
+      "? $_SERVER['FRANKENPHP_WORKER'] : 'unset'");
+  tlib_pass_if_int_equal("1.14.2 getenv fallback: a worker thread at RINIT",
+                         NR_PHP_FRANKENPHP_THREAD_WORKER,
+                         nr_php_frankenphp_thread_role());
+  tlib_pass_if_not_null("1.14.2 getenv fallback: a transaction", NRPRG(txn));
+  if (NULL != NRPRG(txn)) {
+    tlib_pass_if_str_equal(
+        "1.14.2 getenv fallback: named as the bootstrap at RINIT",
+        "frankenphp/worker/bootstrap", NRPRG(txn)->path);
+  }
   request_end();
 
   sapi_module.getenv = saved_getenv;
@@ -5229,6 +5289,9 @@ static void test_bootstrap_v1142_recognised_at_rinit(void) {
  * role is read before pass_if_classic_run_keeps_its_transaction(), which ends
  * the request, and each case has its own engine, so that its lines are its
  * own.
+ *
+ * This guards against taking too much for a bootstrap: a request with a
+ * leading slash in both URIs stays classic, whatever FRANKENPHP_WORKER says.
  */
 static void test_classic_v1142_stays_classic(void) {
   engine_create("");
@@ -5258,7 +5321,10 @@ static void test_classic_v1142_stays_classic(void) {
 /*
  * A php_server or worker env directive can replace $_SERVER['REQUEST_URI'].
  * Before FrankenPHP 1.14.2 SG(request_info).request_uri still has the
- * bootstrap shape, so RINIT still recognises the bootstrap.
+ * bootstrap shape, so RINIT still recognises the bootstrap. From 1.14.2
+ * neither URI has the shape then, and the canary catches it at runtime.
+ *
+ * This guards against reading $_SERVER's URI alone: SG's still decides here.
  */
 static void test_env_override_before_v1142(void) {
   engine_create("");
@@ -5304,6 +5370,8 @@ static void test_server_uri_without_variable_logged(void) {
  * it would read FRANKENPHP_WORKER=1 there, and takes the bootstrap for
  * classic mode. The first call confirms the worker thread, and the canary
  * fires.
+ *
+ * This pins the gap, so it must change when the gap is closed.
  */
 static void test_canary_v1142_without_s(void) {
   static const char warning[]
@@ -5348,6 +5416,10 @@ static void test_canary_v1142_without_s(void) {
  * a request can't add a line of its own to the log.
  */
 static void test_rinit_logs_both_uris(void) {
+  /*
+   * In a variable: tlib's assertion puts the expression it is given into a
+   * format, and the %0A of a literal in it would read as a conversion.
+   */
   static const char control_bytes_line[]
       = "FrankenPHP RINIT saw neither signal (request URI "
         "'/index.php/a?forged?[0m?', $_SERVER['REQUEST_URI'] "
@@ -5382,11 +5454,149 @@ static void test_rinit_logs_both_uris(void) {
                 "mode"));
   tlib_pass_if_size_t_equal("RINIT log: no query string", 0,
                             log_count("token=secret"));
-  /* In a variable: tlib's assertion puts its arguments into a format. */
   tlib_pass_if_size_t_equal("RINIT log: control bytes logged as ?", 1,
                             log_count(control_bytes_line));
   tlib_pass_if_size_t_equal("RINIT log: no line starts with the forged text", 0,
                             log_count("\nforged"));
+  engine_destroy();
+}
+
+/*
+ * The RINIT line about the URIs, to fill with the SG and the $_SERVER URI as
+ * the gate keeps them. A run that isn't a worker bootstrap ends in classic
+ * mode, whatever signals its URIs give.
+ */
+#define RINIT_URIS_LOG_FORMAT                                         \
+  "(request URI '%s', $_SERVER['REQUEST_URI'] '%s'); the script run " \
+  "is classic mode"
+
+/*
+ * Runs a request without FRANKENPHP_WORKER, with the given
+ * SG(request_info).request_uri and $_SERVER['REQUEST_URI'], in an engine of its
+ * own, and passes if RINIT logged the URIs as the kept ones.
+ */
+static void pass_if_rinit_keeps_uris(const char* msg,
+                                     char* uri,
+                                     const char* server_uri,
+                                     const char* kept_uri,
+                                     const char* kept_server_uri) {
+  char* line = nr_formatf(RINIT_URIS_LOG_FORMAT, kept_uri, kept_server_uri);
+
+  engine_create("");
+  request_start_with_uris(uri, server_uri, NULL, FAKE_RETURN_ONLY);
+  request_end();
+  tlib_pass_if_size_t_equal(msg, 1, log_count(line));
+  engine_destroy();
+  nr_free(line);
+}
+
+/*
+ * What RINIT keeps of a URI, besides what test_rinit_logs_both_uris() shows.
+ * The bytes from 0x80 on are kept, as a decoded path has UTF-8 in it. The
+ * control bytes are the ones below 0x20, and 0x7f, so a space and ~ are kept
+ * and 0x1f isn't. The cut is at the first ?, # or ;, whichever comes first,
+ * and $_SERVER's URI is kept the same way as SG's.
+ */
+static void test_rinit_keeps_uris_as_documented(void) {
+  static const struct {
+    const char* label;
+    char* uri;
+    const char* server_uri;
+    const char* kept_uri;
+    const char* kept_server_uri;
+  } cases[] = {
+      {"bytes from 0x80", "/caf\xc3\xa9\x9b", "/caf%C3%A9", "/caf\xc3\xa9\x9b",
+       "/caf%C3%A9"},
+      {"a space, 0x1f and ~", "/a b\x1f~", "/ok", "/a b?~", "/ok"},
+      {"only control bytes", "\n\x01", "/ok", "??", "/ok"},
+      {"cut at the first byte", "?x", "#y", "", ""},
+      {"cut at #", "/x#frag", "/ok", "/x", "/ok"},
+      {"cut at ; without ?", "/x;p=1", "/ok", "/x", "/ok"},
+      {"control bytes in $_SERVER's", "/ok", "/s\nforged", "/ok", "/s?forged"},
+  };
+  size_t i;
+
+  for (i = 0; i < CASE_COUNT(cases); i++) {
+    char msg[128];
+
+    snprintf(msg, sizeof(msg), "RINIT log: %s", cases[i].label);
+    pass_if_rinit_keeps_uris(msg, cases[i].uri, cases[i].server_uri,
+                             cases[i].kept_uri, cases[i].kept_server_uri);
+  }
+}
+
+/*
+ * How many bytes of a URI the gate keeps: NR_PHP_FRANKENPHP_RINIT_URI_SIZE,
+ * which php_frankenphp_gate.c doesn't share, less the terminating NUL.
+ */
+#define RINIT_URI_KEPT_BYTES 255
+
+/* A URI of a slash, count a's and the tail. */
+static char* slash_a_tail_uri(size_t count, const char* tail) {
+  char* uri = (char*)nr_malloc(1 + count + nr_strlen(tail) + 1);
+
+  uri[0] = '/';
+  nr_memset(uri + 1, 'a', count);
+  nr_strcpy(uri + 1 + count, tail);
+  return uri;
+}
+
+/*
+ * A URI of 255 bytes is kept whole and one of 256 or more is cut to 255, as
+ * SG's and as $_SERVER's. The last case has its ? within the 255 bytes and is
+ * longer than 255 with its query string, so the cut at the ? shows on a URI
+ * over the limit.
+ */
+static void test_rinit_truncates_uris(void) {
+  static const struct {
+    size_t count;
+    const char* tail;
+  } cases[] = {
+      {RINIT_URI_KEPT_BYTES - 1, ""},
+      {RINIT_URI_KEPT_BYTES, ""},
+      {RINIT_URI_KEPT_BYTES + 45, ""},
+      {RINIT_URI_KEPT_BYTES - 5, "?token=secret"},
+  };
+  size_t i;
+
+  for (i = 0; i < CASE_COUNT(cases); i++) {
+    size_t kept_count = cases[i].count;
+    char* uri = slash_a_tail_uri(cases[i].count, cases[i].tail);
+    char* kept;
+    char msg[128];
+
+    if (kept_count > RINIT_URI_KEPT_BYTES - 1) {
+      kept_count = RINIT_URI_KEPT_BYTES - 1;
+    }
+    kept = slash_a_tail_uri(kept_count, "");
+
+    snprintf(msg, sizeof(msg), "RINIT log: SG's URI of %zu a's and '%s'",
+             cases[i].count, cases[i].tail);
+    pass_if_rinit_keeps_uris(msg, uri, "/ok", kept, "/ok");
+    snprintf(msg, sizeof(msg), "RINIT log: $_SERVER's URI of %zu a's and '%s'",
+             cases[i].count, cases[i].tail);
+    pass_if_rinit_keeps_uris(msg, "/ok", uri, "/ok", kept);
+
+    nr_free(kept);
+    nr_free(uri);
+  }
+}
+
+/*
+ * The line about the URIs is written on every script run, classic mode
+ * included, so it must not be logged above verbosedebug. At debug, the level
+ * below it, the line that is logged once per MINIT is there, and this one
+ * isn't.
+ */
+static void test_rinit_uris_line_is_verbosedebug(void) {
+  engine_create("newrelic.loglevel=debug\n");
+  request_start_as(RUN_CLASSIC_WORKER_ENV_SET, FAKE_RETURN_ONLY);
+  request_end();
+
+  tlib_pass_if_size_t_equal("debug level: the info line is logged", 1,
+                            log_count(WORKER_ENV_SET_INFO));
+  tlib_pass_if_size_t_equal("debug level: the line about the URIs isn't", 0,
+                            log_count("FrankenPHP RINIT saw"));
   engine_destroy();
 }
 
@@ -5640,6 +5850,7 @@ void test_main(void* p NRUNUSED) {
   test_signal_disagreement_logged_once();
   test_sapi_getenv_fallback();
   test_sapi_getenv_only_for_bootstrap_uri();
+  test_sapi_getenv_for_either_uri();
   test_one_transaction_per_call();
   test_user_code_between_requests_not_recorded();
   test_each_callable_type_gets_transactions();
@@ -5699,6 +5910,9 @@ void test_main(void* p NRUNUSED) {
   test_server_uri_without_variable_logged();
   test_canary_v1142_without_s();
   test_rinit_logs_both_uris();
+  test_rinit_keeps_uris_as_documented();
+  test_rinit_truncates_uris();
+  test_rinit_uris_line_is_verbosedebug();
   test_canary_after_set_appname();
   test_canary_named_bootstrap();
   test_canary_without_rinit_txn();

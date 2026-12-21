@@ -623,6 +623,7 @@ static void test_classify_run(void) {
       {"/frankenphp-worker.php", "frankenphp-worker.php", "1",
        NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
       {"/worker", "worker", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      /* $_SERVER's is the URL-escaped name, and SG's the decoded path. */
       {"/my worker.php", "my%20worker.php", "1",
        NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
       /* A worker file directly in /: SCRIPT_NAME is empty. */
@@ -635,18 +636,23 @@ static void test_classify_run(void) {
       /* variables_order without S on 1.14.2: the known gap. */
       {"/index.php", NULL, NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
       /*
-       * An env REQUEST_URI replaces $_SERVER's; SG still decides before
-       * 1.14.2.
+       * An env REQUEST_URI replaces $_SERVER's. Before 1.14.2 SG's URI still
+       * decides, and from 1.14.2 neither URI has the shape.
        */
       {"worker.php", "/x", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
       {"/index.php", "/x", "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
+      /* Only $_SERVER's has the shape. */
       {"/index.php", "x", NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV},
-      /* Classic on 1.14.2, with and without a misconfigured variable. */
+      /* Classic on 1.14.2, with and without FRANKENPHP_WORKER=1. */
       {"/index.php", "/blog?p=1", NULL, NR_PHP_FRANKENPHP_RUN_CLASSIC},
       {"/index.php", "/blog?p=1", "1",
        NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
       /* An empty $_SERVER URI reads like none. */
       {"/index.php", "", "1", NR_PHP_FRANKENPHP_RUN_CLASSIC_WORKER_ENV_SET},
+      /* Either URI alone says so, whatever the other is. */
+      {"worker.php", NULL, "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      {"worker.php", "", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
+      {"*", "index.php", "1", NR_PHP_FRANKENPHP_RUN_BOOTSTRAP},
   };
   size_t i;
 

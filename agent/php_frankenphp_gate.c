@@ -206,14 +206,14 @@ bool nr_php_frankenphp_log_once(nr_php_frankenphp_log_once_t what) {
 }
 
 /*
- * A worker bootstrap's $_SERVER['REQUEST_URI'] is the worker script's base
- * name, as FrankenPHP gives it, so it has no leading slash. So is its
- * SG(request_info).request_uri before FrankenPHP 1.14.2. From 1.14.2 that one
- * is SCRIPT_NAME + PATH_INFO, which has one (php/frankenphp a9ee2e7). An HTTP
- * request's URI has one, an OPTIONS * request's is *, and an embedding program
- * or a run with no request has an empty one or none. The agent takes those for
- * classic mode, which is the safe direction: the run is recorded as on any
- * other SAPI.
+ * A worker bootstrap's $_SERVER['REQUEST_URI'] is the worker script's
+ * URL-escaped base name, as FrankenPHP gives it, so it has no leading slash.
+ * So is its SG(request_info).request_uri before FrankenPHP 1.14.2. From 1.14.2
+ * that one is SCRIPT_NAME + PATH_INFO (php/frankenphp a9ee2e7), which has one,
+ * or is empty for a worker file directly in /. An HTTP request's URI has one,
+ * an OPTIONS * request's is *, and an embedding program or a run with no
+ * request has an empty one or none. The agent takes those for classic mode,
+ * which is the safe direction: the run is recorded as on any other SAPI.
  */
 static bool nr_php_frankenphp_uri_is_bootstrap_shaped(const char* request_uri) {
   if (NULL == request_uri || '\0' == request_uri[0]) {
@@ -338,11 +338,10 @@ typedef struct {
   nr_php_frankenphp_run_t run;
   /*
    * The two request URIs seen at RINIT, SG(request_info).request_uri and
-   * $_SERVER['REQUEST_URI'], as nr_php_frankenphp_keep_uri() keeps them:
-   * cut at the first ?, # or ;, with control bytes as ?, truncated, and empty
-   * when there was none. They
-   * are kept whatever their shape, because neither can be read later instead:
-   * FrankenPHP updates both for each worker request.
+   * $_SERVER['REQUEST_URI'], as nr_php_frankenphp_keep_uri() keeps them: cut
+   * at the first ?, # or ;, with control bytes as ?, truncated, and empty when
+   * there was none. They are kept whatever their shape, because neither can
+   * be read later instead: FrankenPHP updates both for each worker request.
    */
   char rinit_uri[NR_PHP_FRANKENPHP_RINIT_URI_SIZE];
   char rinit_server_uri[NR_PHP_FRANKENPHP_RINIT_URI_SIZE];
@@ -499,7 +498,8 @@ static void nr_php_frankenphp_decide_mode(void) {
 }
 
 /*
- * Says, for the log lines about what RINIT saw, which signals that was.
+ * Names which of the two signals RINIT saw, for the log lines about what it
+ * saw.
  */
 static const char* nr_php_frankenphp_run_signals(nr_php_frankenphp_run_t run) {
   switch (run) {
@@ -522,9 +522,10 @@ static const char* nr_php_frankenphp_run_signals(nr_php_frankenphp_run_t run) {
  * string reaches the log, and truncated to the buffer. NULL keeps an empty
  * one.
  *
- * A control byte is kept as ?. From FrankenPHP 1.14.2 SG's URI is the decoded
- * path, so a request for /index.php/a%0Ab gives it a newline, which the
- * logger would write as it is, and RINIT logs the URI on every script run.
+ * A control byte (below 0x20, or 0x7f) is replaced by ?. From FrankenPHP
+ * 1.14.2 SG(request_info).request_uri is the decoded path, so a request for
+ * /index.php/a%0Ab gives it a newline, which the logger writes as it is, and
+ * RINIT logs both URIs on every script run.
  */
 static void nr_php_frankenphp_keep_uri(char* dest,
                                        size_t size,
@@ -555,8 +556,9 @@ static void nr_php_frankenphp_keep_uri(char* dest,
  * either URI is bootstrap-shaped is it read from the SAPI's environment, the
  * one case in which it can make the run a worker bootstrap. Skipping it
  * otherwise can only miss the info line for FRANKENPHP_WORKER=1 on URIs that
- * aren't bootstrap-shaped. On FrankenPHP v1.11.x sapi_getenv() is a call into
- * Go, too costly for every classic-mode RINIT.
+ * aren't bootstrap-shaped. Before FrankenPHP v1.12.0 sapi_getenv() is a call
+ * into Go, too costly for every classic-mode RINIT. From v1.12.0 it is a C
+ * hash lookup.
  */
 static nr_php_frankenphp_run_t nr_php_frankenphp_rinit_classify(
     const char* request_uri,
@@ -595,8 +597,9 @@ void nr_php_frankenphp_rinit(void) {
   nr_php_frankenphp_thread.pending = 0;
 
   /*
-   * The run is classified from the URIs as they are, and only then are they
-   * cut for the log lines.
+   * The run is classified from the URIs as they are, because cutting them
+   * could change their shape (*?x is bootstrap-shaped, and * isn't), and only
+   * then are they cut for the log lines.
    */
   nr_php_frankenphp_thread.run
       = nr_php_frankenphp_rinit_classify(request_uri, server_request_uri);
