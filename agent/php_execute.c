@@ -1915,18 +1915,7 @@ static void nr_php_observer_attempt_call_cufa_handler(NR_EXECUTE_PROTO) {
   }
 }
 
-/*
- * Purpose : Start the segment of a user function.
- *
- * Params  : 1. The call being started.
- *
- * Returns : Void.
- *
- * Notes   : Forced inline into nr_php_observer_fcall_begin, which saves the
- *           call and its set-up on every user function call.
- */
-static inline __attribute__((always_inline)) void nr_php_instrument_func_begin(
-    NR_EXECUTE_PROTO) {
+static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   nr_segment_t* segment = NULL;
   nrtxn_t* txn;
   nruserfn_t* wraprec = NULL;
