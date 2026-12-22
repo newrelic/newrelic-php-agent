@@ -1919,13 +1919,15 @@ static void nr_php_observer_attempt_call_cufa_handler(NR_EXECUTE_PROTO) {
  * Purpose : Start the segment of a user function.
  *
  * Params  : 1. The call being started.
- *           2. True when the call of a function without a wraprec gets no
- *              segment (newrelic.transaction_tracer.user_functions_enabled is
- *              off). nr_php_instrument_func_end_impl must be given the same
- *              value, so the two hooks stay paired.
+ *           2. True when a call of a function without a wraprec gets no
+ *              segment (user_functions_enabled is off). The end handler makes
+ *              the same decision (nr_php_observer_call_has_no_segment).
  *
- * Notes   : A constant second argument lets the compiler drop the check, so
- *           the hooks used when the setting is on are unchanged.
+ * Returns : Void.
+ *
+ * Notes   : Forced inline: the flag is a constant in each handler, so the
+ *           check costs nothing in the default handler. Without inlining it
+ *           would be a runtime argument.
  */
 static inline __attribute__((always_inline)) void
 nr_php_instrument_func_begin_impl(NR_EXECUTE_PROTO, bool skip_user_functions) {
@@ -1956,13 +1958,20 @@ nr_php_instrument_func_begin_impl(NR_EXECUTE_PROTO, bool skip_user_functions) {
      */
     nr_php_observer_attempt_call_cufa_handler(NR_EXECUTE_ORIG_ARGS);
   }
+  /*
+   * Read the wraprec on every call, also when skipping. Zend fixes a
+   * function's handlers on its first call, but a tracer can be added later
+   * (newrelic_add_custom_tracer(), call_user_func_array, frameworks), and in
+   * a worker one PHP request spans many transactions. This read is the only
+   * way a late tracer takes effect.
+   */
   wraprec = nr_php_get_wraprec(execute_data->func);
 
   /*
-   * The entry function of a fiber started inside another fiber would have
-   * used the parent segment set for the new fiber. A function that gets no
-   * segment drops the parent; otherwise the next segment started in any
-   * context would take it as its parent.
+   * A skipped call takes no segment, so drop the parent set for a fiber
+   * started inside another fiber; otherwise the next segment in any context
+   * takes it. Limit: that fiber's work is parented to the root of its
+   * context, not to the function that started the fiber.
    */
   if (skip_user_functions && NULL == wraprec) {
     NRPRG_SHARED(fiber_parent_segment) = NULL;
@@ -2032,15 +2041,7 @@ nr_php_instrument_func_begin_impl(NR_EXECUTE_PROTO, bool skip_user_functions) {
   }
 }
 
-/*
- * Purpose : End the segment of a user function.
- *
- * Params  : 1. The call being ended.
- *           2. The value given to nr_php_instrument_func_begin_impl for the
- *              same call.
- */
-static inline __attribute__((always_inline)) void
-nr_php_instrument_func_end_impl(NR_EXECUTE_PROTO, bool skip_user_functions) {
+static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
   int zcaught = 0;
   nr_segment_t* segment = NULL;
   nruserfn_t* wraprec = NULL;
@@ -2051,28 +2052,6 @@ nr_php_instrument_func_end_impl(NR_EXECUTE_PROTO, bool skip_user_functions) {
   if (NULL == NRPRG(txn)) {
     return;
   }
-
-  if (skip_user_functions) {
-    nruserfn_t* func_wraprec = nr_php_get_wraprec(execute_data->func);
-    nr_segment_t* current;
-
-    /*
-     * No segment was started for a call without a wraprec (see
-     * nr_php_instrument_func_begin_impl). The current segment belongs to a
-     * caller and must not be ended here. A function can also get a wraprec
-     * while it runs (for example when it registers itself as a custom
-     * tracer); the segment started for this call has that wraprec, a caller's
-     * segment does not.
-     */
-    if (NULL == func_wraprec) {
-      return;
-    }
-    current = nr_php_txn_get_current_segment_php_context(NRPRG(txn));
-    if (NULL == current || current->wraprec != func_wraprec) {
-      return;
-    }
-  }
-
   txn_start_time = nr_txn_start_time(NRPRG(txn));
 
   /*
@@ -2214,6 +2193,16 @@ nr_php_instrument_func_end_impl(NR_EXECUTE_PROTO, bool skip_user_functions) {
   return;
 }
 
+/*
+ * Purpose : The begin handler of a user function, shared by the two handlers
+ *           registered for it.
+ *
+ * Params  : 1. The call being started.
+ *           2. True for the handler used when
+ *              newrelic.transaction_tracer.user_functions_enabled is off.
+ *
+ * Returns : Void.
+ */
 static inline __attribute__((always_inline)) void
 nr_php_observer_fcall_begin_impl(zend_execute_data* execute_data,
                                  bool skip_user_functions) {
@@ -2249,15 +2238,76 @@ nr_php_observer_fcall_begin_impl(zend_execute_data* execute_data,
   return;
 }
 
+/*
+ * Purpose : The default begin handler of a user function.
+ *
+ * Params  : 1. The call being started.
+ *
+ * Returns : Void.
+ */
 void nr_php_observer_fcall_begin(zend_execute_data* execute_data) {
   nr_php_observer_fcall_begin_impl(execute_data, false);
 }
 
+/*
+ * Purpose : The begin handler of a user function when
+ *           newrelic.transaction_tracer.user_functions_enabled is off.
+ *
+ * Params  : 1. The call being started.
+ *
+ * Returns : Void.
+ */
 void nr_php_observer_fcall_begin_user_functions_disabled(
     zend_execute_data* execute_data) {
   nr_php_observer_fcall_begin_impl(execute_data, true);
 }
 
+/*
+ * Purpose : Tell whether the begin hook started no segment for a call, when
+ *           newrelic.transaction_tracer.user_functions_enabled is off.
+ *
+ * Params  : 1. The call being ended.
+ *
+ * Returns : True when no segment was started for the call, so the current
+ *           segment belongs to a caller and must not be ended.
+ */
+static inline bool nr_php_observer_call_has_no_segment(
+    zend_execute_data* execute_data) {
+  nruserfn_t* func_wraprec;
+  nr_segment_t* current;
+
+  if (NULL == NRPRG(txn)) {
+    return false;
+  }
+
+  /* Begin starts no segment without a wraprec; read it again to match. */
+  func_wraprec = nr_php_get_wraprec(execute_data->func);
+  if (NULL == func_wraprec) {
+    return true;
+  }
+
+  /*
+   * Unlikely: a wraprec exists before a function is called or between
+   * calls, and begin then starts a segment that carries it. A mismatch
+   * means the function got its wraprec while running (it registered itself
+   * as a tracer) or starting the segment failed: no segment was started for
+   * this call, and the current one is a caller's.
+   */
+  current = nr_php_txn_get_current_segment_php_context(NRPRG(txn));
+  return nrunlikely(NULL == current || current->wraprec != func_wraprec);
+}
+
+/*
+ * Purpose : The end handler of a user function, shared by the two handlers
+ *           registered for it.
+ *
+ * Params  : 1. The call being ended.
+ *           2. The return value of the call.
+ *           3. True for the handler used when
+ *              newrelic.transaction_tracer.user_functions_enabled is off.
+ *
+ * Returns : Void.
+ */
 static inline __attribute__((always_inline)) void
 nr_php_observer_fcall_end_impl(zend_execute_data* execute_data,
                                zval* func_return_value,
@@ -2278,7 +2328,10 @@ nr_php_observer_fcall_end_impl(zend_execute_data* execute_data,
   }
 
   if (nrlikely(1 == nr_php_recording())) {
-    nr_php_instrument_func_end_impl(NR_EXECUTE_ORIG_ARGS, skip_user_functions);
+    if (!skip_user_functions
+        || !nr_php_observer_call_has_no_segment(execute_data)) {
+      nr_php_instrument_func_end(NR_EXECUTE_ORIG_ARGS);
+    }
   }
 
   NRPRG_CTX(php_cur_stack_depth) -= 1;
@@ -2286,11 +2339,28 @@ nr_php_observer_fcall_end_impl(zend_execute_data* execute_data,
   return;
 }
 
+/*
+ * Purpose : The default end handler of a user function.
+ *
+ * Params  : 1. The call being ended.
+ *           2. The return value of the call.
+ *
+ * Returns : Void.
+ */
 void nr_php_observer_fcall_end(zend_execute_data* execute_data,
                                zval* func_return_value) {
   nr_php_observer_fcall_end_impl(execute_data, func_return_value, false);
 }
 
+/*
+ * Purpose : The end handler of a user function when
+ *           newrelic.transaction_tracer.user_functions_enabled is off.
+ *
+ * Params  : 1. The call being ended.
+ *           2. The return value of the call.
+ *
+ * Returns : Void.
+ */
 void nr_php_observer_fcall_end_user_functions_disabled(
     zend_execute_data* execute_data,
     zval* func_return_value) {

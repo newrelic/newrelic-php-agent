@@ -109,6 +109,7 @@ static void test_user_functions_enabled_setting(void) {
   size_t segment_count;
   nr_segment_t* current;
   size_t root_children;
+  nrtime_t expensive_min = NR_PHP_PROCESS_GLOBALS(expensive_min);
   zval* expr;
 
   tlib_php_request_start();
@@ -125,6 +126,7 @@ static void test_user_functions_enabled_setting(void) {
   tlib_pass_if_size_t_equal("enabled: a long enough call is kept",
                             segment_count + 1, NRPRG(txn)->segment_count);
   nr_php_zval_free(&expr);
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = expensive_min;
   tlib_php_request_end();
 
   tlib_php_request_start();
@@ -184,6 +186,8 @@ static void test_user_functions_enabled_setting(void) {
       nr_php_txn_get_current_segment_php_context(NRPRG(txn)));
   nr_php_zval_free(&expr);
 
+  NRINI(tt_user_functions_enabled) = 1;
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = expensive_min;
   tlib_php_request_end();
 }
 

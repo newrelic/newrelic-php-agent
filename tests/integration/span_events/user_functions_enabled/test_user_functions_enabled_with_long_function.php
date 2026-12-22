@@ -13,8 +13,7 @@ so each call of the function appears as a span in span events.
 /*SKIPIF
 <?php
 if (version_compare(PHP_VERSION, "8.0", "<")) {
-  die("skip: the setting applies to the observer hooks, PHP 8.0+ required
-");
+  die("skip: the setting applies to the observer hooks, PHP 8.0+ required\n");
 }
 */
 

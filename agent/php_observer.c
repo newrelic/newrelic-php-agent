@@ -145,22 +145,24 @@ static zend_observer_fcall_handlers nr_php_fcall_register_handlers(
     wr = NULL;
   }
 
-  // use default handlers for all user functions
-  handlers.begin = nr_php_observer_fcall_begin;
-  handlers.end = nr_php_observer_fcall_end;
-
-  // user functions without a wraprec get no segment when tracing of user
-  // functions is off; the choice is made once per function and request
-  if (!NRINI(tt_user_functions_enabled)) {
-    handlers.begin = nr_php_observer_fcall_begin_user_functions_disabled;
-    handlers.end = nr_php_observer_fcall_end_user_functions_disabled;
-  }
-
-  // override default handlers with wraprec's custom handlers - all or nothing,
-  // because the default begin and end handlers work as a pair
   if (NULL != wr && NULL != wr->fcall_handlers.begin && NULL != wr->fcall_handlers.end) {
+    // use the wraprec's custom handlers instead of the default ones - all or
+    // nothing, because the default begin and end handlers work as a pair
     handlers.begin = wr->fcall_handlers.begin;
     handlers.end = wr->fcall_handlers.end;
+  } else if (!NRINI(tt_user_functions_enabled) && NULL == wr) {
+    // Handlers are fixed at a function's first call, so the setting is read
+    // once here, not on every call (in ZTS an ini read is a thread-local
+    // fetch), and begin and end always come from the same pair. A function
+    // with a wraprec needs no skipping and keeps the default pair. These
+    // handlers still read the wraprec on every call, so a tracer added after
+    // the first call takes effect.
+    handlers.begin = nr_php_observer_fcall_begin_user_functions_disabled;
+    handlers.end = nr_php_observer_fcall_end_user_functions_disabled;
+  } else {
+    // use default handlers for all user functions
+    handlers.begin = nr_php_observer_fcall_begin;
+    handlers.end = nr_php_observer_fcall_end;
   }
   return handlers;
   // clang-format on

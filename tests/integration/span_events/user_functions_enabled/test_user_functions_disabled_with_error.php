@@ -13,8 +13,7 @@ the agent reports the error as an error of the transaction.
 /*SKIPIF
 <?php
 if (version_compare(PHP_VERSION, "8.0", "<")) {
-  die("skip: the setting applies to the observer hooks, PHP 8.0+ required
-");
+  die("skip: the setting applies to the observer hooks, PHP 8.0+ required\n");
 }
 */
 
@@ -74,7 +73,7 @@ display_errors=1
       "Error",
       {
         "stack_trace": [
-          " in custom_function_not_exceeding_tt_detail_threshold_but_throwing_error called at __FILE__ (??)"
+          " in function_that_throws_error called at __FILE__ (??)"
         ],
         "agentAttributes": "??",
         "intrinsics": "??"
@@ -115,12 +114,12 @@ display_errors=1
 ]
 */
 
-function custom_function_not_exceeding_tt_detail_threshold_but_throwing_error() {
+function function_that_throws_error() {
   error_reporting(error_reporting()); // prevent from optimizing this function away
   throw new Error("I'm covered in bees!!!");
-  echo 'custom_function_not_exceeding_tt_detail_threshold_but_throwing_error called' . PHP_EOL;
+  echo 'function_that_throws_error called' . PHP_EOL;
 }
 
-custom_function_not_exceeding_tt_detail_threshold_but_throwing_error();
+function_that_throws_error();
 
 echo 'Should not see this.'  . PHP_EOL;

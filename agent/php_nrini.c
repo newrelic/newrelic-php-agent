@@ -2751,7 +2751,7 @@ STD_PHP_INI_ENTRY_EX("newrelic.transaction_tracer.user_functions_enabled",
                      ini.tt_user_functions_enabled,
                      zend_newrelic_globals,
                      newrelic_globals,
-                     0)
+                     nr_enabled_disabled_dh)
 STD_PHP_INI_ENTRY_EX("newrelic.transaction_tracer.max_segments_cli",
                      "100000",
                      NR_PHP_REQUEST,
