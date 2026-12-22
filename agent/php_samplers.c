@@ -11,7 +11,6 @@
 #include "util_strings.h"
 #include "util_syscalls.h"
 #include "util_system.h"
-#include "util_glibc_compat.h"
 
 #ifdef HAVE_SYS_RESOURCE_H
 #include <sys/resource.h>

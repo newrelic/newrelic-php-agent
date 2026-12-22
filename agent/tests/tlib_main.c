@@ -19,7 +19,6 @@
 #include "util_strings.h"
 #include "util_syscalls.h"
 #include "util_threads.h"
-#include "util_glibc_compat.h"
 
 #include "tlib_main.h"
 

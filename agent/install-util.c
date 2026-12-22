@@ -12,12 +12,16 @@
 #include <string.h>
 #include <sys/types.h>
 #include <sys/stat.h>
-#include "util_glibc_compat.h"
 
 #if defined(__GNUC__)
 #define NRUNUSED __attribute__((__unused__))
 #else
 #define NRUNUSED
+#endif
+
+#ifdef NR_XSTAT_VER
+extern int __xstat(int ver, const char* path, struct stat* buf);
+#define stat(p, b) __xstat(NR_XSTAT_VER, (p), (b))
 #endif
 
 typedef int (*cmdfunc_t)(int argc, char* const argv[]);

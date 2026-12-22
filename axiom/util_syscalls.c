@@ -24,7 +24,11 @@
 #include <unistd.h>
 
 #include "util_syscalls.h"
-#include "util_glibc_compat.h"
+
+#ifdef NR_XSTAT_VER
+extern int __xstat(int ver, const char* path, struct stat* buf);
+#define stat(p, b) __xstat(NR_XSTAT_VER, (p), (b))
+#endif
 
 int nr_accept(int sock, struct sockaddr* address, socklen_t* address_len_p) {
   return (accept)(sock, address, address_len_p);

@@ -11,7 +11,6 @@
 #include "nr_app_harvest.h"
 #include "nr_app_harvest_private.h"
 #include "util_logging.h"
-#include "util_glibc_compat.h"
 
 void nr_app_harvest_stats_init(const nr_app_harvest_config_t* cfg,
                                nr_app_harvest_stats_t* ah) {
