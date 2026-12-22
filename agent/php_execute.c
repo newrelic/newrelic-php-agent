@@ -1945,6 +1945,15 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   }
   wraprec = nr_php_get_wraprec(execute_data->func);
 
+  /*
+   * With newrelic.transaction_tracer.wrapped_segments_only set, a function
+   * without a wraprec gets no segment. nr_php_instrument_func_end makes the
+   * same decision, so the two hooks stay paired.
+   */
+  if (NULL == wraprec && NRINI(tt_wrapped_segments_only)) {
+    return;
+  }
+
   /* Only used for the next statement: the original function can end the
    * transaction. */
   txn = NRPRG(txn);
@@ -2019,6 +2028,25 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
   if (NULL == NRPRG(txn)) {
     return;
   }
+
+  if (NRINI(tt_wrapped_segments_only)
+      && NULL == nr_php_get_wraprec(execute_data->func)) {
+    /*
+     * No segment was started for this call (see nr_php_instrument_func_begin).
+     * The current segment belongs to a caller and must not be ended here. An
+     * uncaught exception is recorded on the current segment.
+     */
+    if (NULL == nr_php_get_return_value(NR_EXECUTE_ORIG_ARGS)
+        && NULL != EG(exception)) {
+      zval exception;
+
+      ZVAL_OBJ(&exception, EG(exception));
+      nr_php_error_record_exception_segment(NRPRG(txn), &exception,
+                                            &NRPRG_SHARED(exception_filters));
+    }
+    return;
+  }
+
   txn_start_time = nr_txn_start_time(NRPRG(txn));
 
   /*

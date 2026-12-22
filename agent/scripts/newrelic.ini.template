@@ -564,6 +564,20 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;
 ;newrelic.transaction_tracer.detail = 1
 
+; Setting: newrelic.transaction_tracer.wrapped_segments_only
+; Type   : boolean
+; Scope  : per-directory
+; Default: false
+; Info   : When true, the agent does not create a segment for a user function
+;          unless that function is instrumented (a custom tracer or one of the
+;          agent's own library and framework instrumentation). Functions that
+;          are not instrumented are never recorded, however long they take, and
+;          the work they do is attributed to the nearest instrumented caller.
+;          This lowers the per-call cost for applications that make a very
+;          large number of calls.
+;
+;newrelic.transaction_tracer.wrapped_segments_only = false
+
 ; Setting: newrelic.transaction_tracer.slow_sql
 ; Type   : boolean
 ; Scope  : per-directory
