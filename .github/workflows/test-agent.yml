@@ -470,6 +470,44 @@ jobs:
           name: newrelic.so-${{matrix.platform}}-${{matrix.arch}}-${{matrix.php}}
           path: php-agent/agent/modules/newrelic.so
 
+  glibc-symbol-versions:
+    needs: [agent-unit-test-amd64, agent-unit-test-arm64]
+    runs-on: ${{ matrix.runner }}
+    env:
+      MAX_GLIBC_VERSION: "2.32"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Get newrelic.so
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # 8.0.2
+        with:
+          pattern: newrelic.so-gnu-${{matrix.arch}}-*
+          path: newrelic-so
+      - name: Check glibc symbol versions
+        shell: bash
+        run: |
+          status=0
+          while IFS= read -r so; do
+            echo "Checking ${so}"
+            versions=$(objdump -T "${so}" | grep -o 'GLIBC_[0-9][0-9.]*' | sort -u)
+            for v in ${versions}; do
+              ver=${v#GLIBC_}
+              highest=$(printf '%s\n%s\n' "${ver}" "${MAX_GLIBC_VERSION}" | sort -V | tail -n1)
+              if [ "${highest}" != "${MAX_GLIBC_VERSION}" ]; then
+                echo "::error file=${so}::${v} exceeds maximum supported GLIBC_${MAX_GLIBC_VERSION}"
+                objdump -T "${so}" | grep "${v}[ )]" || true
+                status=1
+              fi
+            done
+          done < <(find newrelic-so -name newrelic.so | sort)
+          exit ${status}
+
   integration-tests-amd64:
     needs: [daemon-unit-tests-amd64, agent-unit-test-amd64, get-php-versions-amd64]
     runs-on: ubuntu-latest
