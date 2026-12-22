@@ -27,6 +27,7 @@ __asm__(".symver strtoull,strtoull@GLIBC_2.2.5");
 __asm__(".symver __isoc23_strtoull,strtoull@GLIBC_2.2.5");
 __asm__(".symver strtoimax,strtoimax@GLIBC_2.2.5");
 __asm__(".symver __isoc23_strtoimax,strtoimax@GLIBC_2.2.5");
+__asm__(".symver __isoc23_sscanf,__isoc99_sscanf@GLIBC_2.7");
 __asm__(".symver dlopen,dlopen@GLIBC_2.2.5");
 __asm__(".symver dlsym,dlsym@GLIBC_2.2.5");
 __asm__(".symver dlclose,dlclose@GLIBC_2.2.5");
@@ -54,6 +55,7 @@ __asm__(".symver strtoull,strtoull@GLIBC_2.17");
 __asm__(".symver __isoc23_strtoull,strtoull@GLIBC_2.17");
 __asm__(".symver strtoimax,strtoimax@GLIBC_2.17");
 __asm__(".symver __isoc23_strtoimax,strtoimax@GLIBC_2.17");
+__asm__(".symver __isoc23_sscanf,__isoc99_sscanf@GLIBC_2.17");
 __asm__(".symver dlopen,dlopen@GLIBC_2.17");
 __asm__(".symver dlsym,dlsym@GLIBC_2.17");
 __asm__(".symver dlclose,dlclose@GLIBC_2.17");
@@ -68,19 +70,6 @@ __asm__(
     ".symver pthread_mutexattr_destroy,pthread_mutexattr_destroy@GLIBC_2.17");
 #endif
 #endif
-#endif
-
-#ifdef NR_XSTAT_VER
-extern int __xstat(int ver, const char* path, struct stat* buf);
-#define stat(p, b) __xstat(NR_XSTAT_VER, (p), (b))
-#endif
-
-#ifdef NR_GLIBC_COMPAT
-extern int __isoc99_sscanf(const char* __restrict __s,
-                           const char* __restrict __format,
-                           ...);
-#define sscanf __isoc99_sscanf
-#undef NR_GLIBC_COMPAT
 #endif
 
 #endif
