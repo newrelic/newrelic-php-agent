@@ -662,12 +662,14 @@ void nr_php_frankenphp_rinit(void) {
 
     case NR_PHP_FRANKENPHP_RUN_CLASSIC_NO_WORKER_ENV:
       if (nr_php_frankenphp_log_once(NR_PHP_FRANKENPHP_LOG_NO_WORKER_ENV)) {
-        nrl_info(NRL_INIT,
-                 "the request URI " NRP_FMT " ($_SERVER['REQUEST_URI'] " NRP_FMT
-                 ") looks like a worker script's, but FRANKENPHP_WORKER isn't "
-                 "1; the agent takes the script run for classic mode",
-                 NRP_URL(nr_php_frankenphp_thread.rinit_uri),
-                 NRP_URL(nr_php_frankenphp_thread.rinit_server_uri));
+        nrl_info(
+            NRL_INIT,
+            "a request URI looks like a worker script's (request URI " NRP_FMT
+            ", $_SERVER['REQUEST_URI'] " NRP_FMT
+            "), but FRANKENPHP_WORKER isn't 1; the agent takes the "
+            "script run for classic mode",
+            NRP_URL(nr_php_frankenphp_thread.rinit_uri),
+            NRP_URL(nr_php_frankenphp_thread.rinit_server_uri));
       }
       break;
 

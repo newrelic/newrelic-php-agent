@@ -582,7 +582,7 @@ static void test_classify_run(void) {
   static const classify_row_t rows[] = {
       /*
        * A bootstrap-shaped URI and FRANKENPHP_WORKER exactly "1". Before
-       * FrankenPHP 1.14.2 both URIs are the same.
+       * FrankenPHP 1.14.2 a worker bootstrap's two URIs are the same.
        */
       {.uri = "worker.php",
        .server_uri = "worker.php",

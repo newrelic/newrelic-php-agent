@@ -692,9 +692,12 @@ static void engine_destroy(void) {
  * a worker thread.
  *
  * FrankenPHP gives the URI twice, in SG(request_info).request_uri and in
- * $_SERVER['REQUEST_URI']. Before 1.14.2 they are the same, and the kinds
- * without a version in their name set both to the URI shown. From 1.14.2 SG's
- * is SCRIPT_NAME + PATH_INFO, which the _V1142 kinds set apart from $_SERVER's.
+ * $_SERVER['REQUEST_URI']. Before 1.14.2 a worker bootstrap's two are the
+ * same, and so are a request's when Caddy doesn't rewrite it. When it does,
+ * SG's is the rewritten URI and $_SERVER's the original one, which doesn't
+ * change the classification. The kinds without a version in their name set
+ * both to the URI shown. From 1.14.2 SG's is SCRIPT_NAME + PATH_INFO, which
+ * the _V1142 kinds set apart from $_SERVER's.
  */
 typedef enum {
   RUN_WORKER_BOOTSTRAP,       /* worker.php, FRANKENPHP_WORKER=1 */
@@ -751,8 +754,9 @@ static void request_start_web_with_uris(char* uri,
 }
 
 /*
- * As request_start_with_uris, with the same URI in SG and in $_SERVER, as
- * before FrankenPHP 1.14.2.
+ * As request_start_with_uris, with the same URI in SG and in $_SERVER, as for
+ * a worker bootstrap before FrankenPHP 1.14.2, and for a request that Caddy
+ * doesn't rewrite.
  */
 static void request_start_with_signals(char* uri,
                                        const char* worker_env,
@@ -1000,10 +1004,10 @@ static bool detected_late_pending(void) {
  * The info line for a worker script's URI without FRANKENPHP_WORKER, to fill
  * with the SG and the $_SERVER request URI.
  */
-#define NO_WORKER_ENV_INFO_FORMAT                                          \
-  "info: the request URI '%s' ($_SERVER['REQUEST_URI'] '%s') looks like "  \
-  "a worker script's, but FRANKENPHP_WORKER isn't 1; the agent takes the " \
-  "script run for classic mode\n"
+#define NO_WORKER_ENV_INFO_FORMAT                                            \
+  "info: a request URI looks like a worker script's (request URI '%s', "     \
+  "$_SERVER['REQUEST_URI'] '%s'), but FRANKENPHP_WORKER isn't 1; the agent " \
+  "takes the script run for classic mode\n"
 /* }}} */
 
 /*
