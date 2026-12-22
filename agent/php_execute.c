@@ -1915,7 +1915,20 @@ static void nr_php_observer_attempt_call_cufa_handler(NR_EXECUTE_PROTO) {
   }
 }
 
-static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
+/*
+ * Purpose : Start the segment of a user function.
+ *
+ * Params  : 1. The call being started.
+ *           2. True when the call of a function without a wraprec gets no
+ *              segment (newrelic.transaction_tracer.user_functions_enabled is
+ *              off). nr_php_instrument_func_end_impl must be given the same
+ *              value, so the two hooks stay paired.
+ *
+ * Notes   : A constant second argument lets the compiler drop the check, so
+ *           the hooks used when the setting is on are unchanged.
+ */
+static inline __attribute__((always_inline)) void
+nr_php_instrument_func_begin_impl(NR_EXECUTE_PROTO, bool skip_user_functions) {
   nr_segment_t* segment = NULL;
   nrtxn_t* txn;
   nruserfn_t* wraprec = NULL;
@@ -1944,6 +1957,17 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
     nr_php_observer_attempt_call_cufa_handler(NR_EXECUTE_ORIG_ARGS);
   }
   wraprec = nr_php_get_wraprec(execute_data->func);
+
+  /*
+   * The entry function of a fiber started inside another fiber would have
+   * used the parent segment set for the new fiber. A function that gets no
+   * segment drops the parent; otherwise the next segment started in any
+   * context would take it as its parent.
+   */
+  if (skip_user_functions && NULL == wraprec) {
+    NRPRG_SHARED(fiber_parent_segment) = NULL;
+    return;
+  }
 
   /* Only used for the next statement: the original function can end the
    * transaction. */
@@ -2008,7 +2032,15 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   }
 }
 
-static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
+/*
+ * Purpose : End the segment of a user function.
+ *
+ * Params  : 1. The call being ended.
+ *           2. The value given to nr_php_instrument_func_begin_impl for the
+ *              same call.
+ */
+static inline __attribute__((always_inline)) void
+nr_php_instrument_func_end_impl(NR_EXECUTE_PROTO, bool skip_user_functions) {
   int zcaught = 0;
   nr_segment_t* segment = NULL;
   nruserfn_t* wraprec = NULL;
@@ -2019,6 +2051,28 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
   if (NULL == NRPRG(txn)) {
     return;
   }
+
+  if (skip_user_functions) {
+    nruserfn_t* func_wraprec = nr_php_get_wraprec(execute_data->func);
+    nr_segment_t* current;
+
+    /*
+     * No segment was started for a call without a wraprec (see
+     * nr_php_instrument_func_begin_impl). The current segment belongs to a
+     * caller and must not be ended here. A function can also get a wraprec
+     * while it runs (for example when it registers itself as a custom
+     * tracer); the segment started for this call has that wraprec, a caller's
+     * segment does not.
+     */
+    if (NULL == func_wraprec) {
+      return;
+    }
+    current = nr_php_txn_get_current_segment_php_context(NRPRG(txn));
+    if (NULL == current || current->wraprec != func_wraprec) {
+      return;
+    }
+  }
+
   txn_start_time = nr_txn_start_time(NRPRG(txn));
 
   /*
@@ -2160,7 +2214,9 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
   return;
 }
 
-void nr_php_observer_fcall_begin(zend_execute_data* execute_data) {
+static inline __attribute__((always_inline)) void
+nr_php_observer_fcall_begin_impl(zend_execute_data* execute_data,
+                                 bool skip_user_functions) {
   /*
    * Instrument the function.
    * This and any other needed helper functions will replace:
@@ -2188,13 +2244,24 @@ void nr_php_observer_fcall_begin(zend_execute_data* execute_data) {
     return;
   }
 
-  nr_php_instrument_func_begin(NR_EXECUTE_ORIG_ARGS);
+  nr_php_instrument_func_begin_impl(NR_EXECUTE_ORIG_ARGS, skip_user_functions);
 
   return;
 }
 
-void nr_php_observer_fcall_end(zend_execute_data* execute_data,
-                               zval* func_return_value) {
+void nr_php_observer_fcall_begin(zend_execute_data* execute_data) {
+  nr_php_observer_fcall_begin_impl(execute_data, false);
+}
+
+void nr_php_observer_fcall_begin_user_functions_disabled(
+    zend_execute_data* execute_data) {
+  nr_php_observer_fcall_begin_impl(execute_data, true);
+}
+
+static inline __attribute__((always_inline)) void
+nr_php_observer_fcall_end_impl(zend_execute_data* execute_data,
+                               zval* func_return_value,
+                               bool skip_user_functions) {
   /*
    * Instrument the function.
    * This and any other needed helper functions will replace:
@@ -2211,12 +2278,23 @@ void nr_php_observer_fcall_end(zend_execute_data* execute_data,
   }
 
   if (nrlikely(1 == nr_php_recording())) {
-    nr_php_instrument_func_end(NR_EXECUTE_ORIG_ARGS);
+    nr_php_instrument_func_end_impl(NR_EXECUTE_ORIG_ARGS, skip_user_functions);
   }
 
   NRPRG_CTX(php_cur_stack_depth) -= 1;
 
   return;
+}
+
+void nr_php_observer_fcall_end(zend_execute_data* execute_data,
+                               zval* func_return_value) {
+  nr_php_observer_fcall_end_impl(execute_data, func_return_value, false);
+}
+
+void nr_php_observer_fcall_end_user_functions_disabled(
+    zend_execute_data* execute_data,
+    zval* func_return_value) {
+  nr_php_observer_fcall_end_impl(execute_data, func_return_value, true);
 }
 
 #endif

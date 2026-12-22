@@ -149,6 +149,13 @@ static zend_observer_fcall_handlers nr_php_fcall_register_handlers(
   handlers.begin = nr_php_observer_fcall_begin;
   handlers.end = nr_php_observer_fcall_end;
 
+  // user functions without a wraprec get no segment when tracing of user
+  // functions is off; the choice is made once per function and request
+  if (!NRINI(tt_user_functions_enabled)) {
+    handlers.begin = nr_php_observer_fcall_begin_user_functions_disabled;
+    handlers.end = nr_php_observer_fcall_end_user_functions_disabled;
+  }
+
   // override default handlers with wraprec's custom handlers - all or nothing,
   // because the default begin and end handlers work as a pair
   if (NULL != wr && NULL != wr->fcall_handlers.begin && NULL != wr->fcall_handlers.end) {

@@ -85,6 +85,22 @@ void nr_php_observer_fcall_begin(zend_execute_data* execute_data);
 void nr_php_observer_fcall_end(zend_execute_data* execute_data,
                                zval* func_return_value);
 
+/*
+ * Purpose : The begin and end handlers installed for a user function when
+ *           newrelic.transaction_tracer.user_functions_enabled is off. They
+ *           do what nr_php_observer_fcall_begin and nr_php_observer_fcall_end
+ *           do, except that a function without a wraprec gets no segment.
+ *
+ * Params  : As nr_php_observer_fcall_begin and nr_php_observer_fcall_end.
+ *
+ * Returns : Void.
+ */
+void nr_php_observer_fcall_begin_user_functions_disabled(
+    zend_execute_data* execute_data);
+void nr_php_observer_fcall_end_user_functions_disabled(
+    zend_execute_data* execute_data,
+    zval* func_return_value);
+
 #endif /* PHP8+ */
 
 #endif  // NEWRELIC_PHP_AGENT_PHP_OBSERVER_H
