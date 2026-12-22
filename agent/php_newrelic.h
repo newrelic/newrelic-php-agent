@@ -326,6 +326,8 @@ typedef struct _ini_t {
       tt_enabled;  // newrelic.transaction_tracer.enabled - paired with RPM
   nrinibool_t ep_enabled;  // newrelic.transaction_tracer.explain_enabled
   nriniuint_t tt_detail;   // newrelic.transaction_tracer.detail
+  nrinibool_t
+      tt_user_functions_enabled;  // newrelic.transaction_tracer.user_functions_enabled
   nriniuint_t
       tt_max_segments_web;  // newrelic.transaction_tracer.max_segments_web
   nriniuint_t
