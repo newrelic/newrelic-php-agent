@@ -337,13 +337,15 @@ typedef struct {
   nr_php_frankenphp_mode_t mode;
   nr_php_frankenphp_run_t run;
   /*
-   * The two request URIs seen at RINIT, SG(request_info).request_uri and
-   * $_SERVER['REQUEST_URI'], as nr_php_frankenphp_keep_uri() keeps them: cut
-   * at the first ?, # or ;, with control bytes as ?, truncated, and empty when
-   * there was none. They are kept whatever their shape, because neither can
-   * be read later instead: FrankenPHP updates both for each worker request.
+   * SG(request_info).request_uri at RINIT, as nr_php_frankenphp_keep_uri()
+   * keeps it. Kept whatever its shape: FrankenPHP updates request_info for
+   * each worker request, so it can't be read later instead.
    */
   char rinit_uri[NR_PHP_FRANKENPHP_RINIT_URI_SIZE];
+  /*
+   * $_SERVER['REQUEST_URI'] at RINIT, kept the same way and for the same
+   * reason: FrankenPHP updates it for each worker request.
+   */
   char rinit_server_uri[NR_PHP_FRANKENPHP_RINIT_URI_SIZE];
   /*
    * The outcome metrics that every transaction the thread sends carries,
