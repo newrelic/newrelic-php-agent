@@ -1946,11 +1946,17 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   wraprec = nr_php_get_wraprec(execute_data->func);
 
   /*
-   * With newrelic.transaction_tracer.wrapped_segments_only set, a function
+   * With newrelic.transaction_tracer.user_functions_enabled off, a function
    * without a wraprec gets no segment. nr_php_instrument_func_end makes the
    * same decision, so the two hooks stay paired.
+   *
+   * The entry function of a fiber started inside another fiber would have
+   * used the parent segment set for the new fiber. It takes no segment, so
+   * the parent is dropped here; otherwise the next segment started in any
+   * context would take it as its parent.
    */
-  if (NULL == wraprec && NRINI(tt_wrapped_segments_only)) {
+  if (NULL == wraprec && !NRINI(tt_user_functions_enabled)) {
+    NRPRG_SHARED(fiber_parent_segment) = NULL;
     return;
   }
 
@@ -2029,21 +2035,12 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
     return;
   }
 
-  if (NRINI(tt_wrapped_segments_only)
+  if (!NRINI(tt_user_functions_enabled)
       && NULL == nr_php_get_wraprec(execute_data->func)) {
     /*
      * No segment was started for this call (see nr_php_instrument_func_begin).
-     * The current segment belongs to a caller and must not be ended here. An
-     * uncaught exception is recorded on the current segment.
+     * The current segment belongs to a caller and must not be ended here.
      */
-    if (NULL == nr_php_get_return_value(NR_EXECUTE_ORIG_ARGS)
-        && NULL != EG(exception)) {
-      zval exception;
-
-      ZVAL_OBJ(&exception, EG(exception));
-      nr_php_error_record_exception_segment(NRPRG(txn), &exception,
-                                            &NRPRG_SHARED(exception_filters));
-    }
     return;
   }
 
