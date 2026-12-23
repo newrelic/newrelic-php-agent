@@ -1700,11 +1700,13 @@ static bool begin_txn_in_forked_child(nrapp_t* app,
 }
 
 /*
- * A process can fork after the application's random number generator has
- * been seeded, for example a long-running CLI server that forks its workers
- * after the agent has started. Transactions begun in its children must not
- * all get the same guid, trace id and priority, and the fork must not change
- * what the parent draws.
+ * A process can fork after it has begun transactions, for example a
+ * long-running CLI server that forks its workers after the agent has started.
+ * The random number generators are kept per thread and keyed by the kernel
+ * thread id, so a child, whose thread has a new id, seeds its own generator
+ * instead of drawing from its copy of the parent's. Transactions begun in its
+ * children must not all get the same guid, trace id and priority, and the fork
+ * must not change what the parent draws.
  */
 static void test_begin_in_forked_children(void) {
   nrapp_t app = {.state = NR_APP_OK};
@@ -1716,8 +1718,12 @@ static void test_begin_in_forked_children(void) {
   nrtxn_t* txn;
 
   nr_memset(&opts, 0, sizeof(opts));
-  app.rnd = nr_random_create_from_seed(345345);
-  unforked.rnd = nr_random_create_from_seed(345345);
+  app.rnd_map = nr_hashmap_create((nr_hashmap_dtor_func_t)nr_app_rnd_dtor);
+  nr_hashmap_index_set(app.rnd_map, (uint64_t)nr_gettid(),
+                       nr_random_create_from_seed(345345));
+  unforked.rnd_map = nr_hashmap_create((nr_hashmap_dtor_func_t)nr_app_rnd_dtor);
+  nr_hashmap_index_set(unforked.rnd_map, (uint64_t)nr_gettid(),
+                       nr_random_create_from_seed(345345));
   expected = nr_txn_begin(&unforked, &opts, NULL, NULL);
 
   tlib_pass_if_true("first forked child began a transaction",
@@ -1746,8 +1752,8 @@ static void test_begin_in_forked_children(void) {
 
   nr_txn_destroy(&txn);
   nr_txn_destroy(&expected);
-  nr_random_destroy(&unforked.rnd);
-  nr_random_destroy(&app.rnd);
+  nr_hashmap_destroy(&unforked.rnd_map);
+  nr_hashmap_destroy(&app.rnd_map);
 }
 
 static void test_begin_bad_params(void) {

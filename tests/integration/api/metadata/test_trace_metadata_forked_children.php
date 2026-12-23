@@ -7,8 +7,8 @@
 /*DESCRIPTION
 Test that transactions started in processes forked from the same parent get
 different trace ids. A long-running CLI server can fork its workers after the
-agent has started, and every worker inherits the parent's random number
-generator.
+agent has started, and each worker must draw its ids from its own random number
+generator, not from its copy of the parent's.
 */
 
 /*SKIPIF
