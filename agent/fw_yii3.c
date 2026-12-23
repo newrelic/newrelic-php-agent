@@ -72,6 +72,11 @@ NR_PHP_WRAPPER(nr_yii3_uri_with_path) {
 }
 NR_PHP_WRAPPER_END
 
+/*
+ * Records the throwable passed to the wrapped frunctions
+ * (different versions of ThrowableResponseFactory::create)
+ * as an uncaught exception
+ */
 NR_PHP_WRAPPER(nr_yii3_error_handler_wrapper) {
   zval* exception = NULL;
 
