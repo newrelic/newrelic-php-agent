@@ -307,12 +307,13 @@
 # globals of a thread's storage. They come from the ts_resource() calls the tests make to give a
 # thread storage (prepare_thread, thread_guard_rounds), not from the code under test, which
 # allocates nothing.
+# On amd64 glibc, valgrind names the frame timer_create@@GLIBC_2.3.3, hence the wildcard.
 {
    <test_fatal_signal_handler: execution timer of the storage a test thread is given>
    Memcheck:Leak
    match-leak-kinds: definite,possible
    fun:malloc
-   fun:timer_create
+   fun:timer_create*
    fun:zend_max_execution_timer_init
    fun:ts_resource_ex
    ...
@@ -337,7 +338,7 @@
    Memcheck:Leak
    match-leak-kinds: definite,possible
    fun:malloc
-   fun:timer_create
+   fun:timer_create*
    fun:zend_max_execution_timer_init
    fun:ts_resource_ex
    ...
