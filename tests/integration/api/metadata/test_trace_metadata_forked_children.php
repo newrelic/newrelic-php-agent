@@ -11,6 +11,10 @@ agent has started, and each worker must draw its ids from its own random number
 generator, not from its copy of the parent's.
 */
 
+/*PHPMODULES
+extension=pcntl.so
+*/
+
 /*INI
 newrelic.distributed_tracing_enabled = true
 */
