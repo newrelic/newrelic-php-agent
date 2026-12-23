@@ -645,6 +645,34 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;
 ;newrelic.transaction_tracer.internal_functions_enabled = false
 
+; Setting: newrelic.instrumentation.user_functions_enabled
+; Type   : boolean
+; Scope  : per-directory
+; Default: true
+; Info   : Enables or disables tracing of user functions (that is, functions
+;          written in PHP) that the agent has no specific instrumentation for.
+;          When enabled, every user function is traced and can appear in
+;          transaction traces and span events.
+;
+;          When disabled, only user functions that the agent instruments are
+;          recorded: functions covered by the agent's own library and
+;          framework instrumentation, and functions registered as custom
+;          tracers (see newrelic.transaction_tracer.custom and
+;          newrelic_add_custom_tracer()). All other user functions are not
+;          recorded, however long they run, and the time they spend is
+;          counted in the nearest instrumented function that called them.
+;          An uncaught exception thrown by such a function is still reported
+;          as an error of the transaction.
+;
+;          Disabling this option lowers the overhead of the agent for
+;          applications that make a very large number of function calls,
+;          such as a CMS that builds every page from scratch. The trade-off
+;          is a less detailed view of where time is spent inside the
+;          application's own code. This option has an effect only with
+;          PHP 8.0 and later.
+;
+;newrelic.instrumentation.user_functions_enabled = true
+
 ; Setting: newrelic.framework
 ; Type   : string
 ; Scope  : per-directory

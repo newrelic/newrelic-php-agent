@@ -10,6 +10,7 @@
 #include "php_execute.h"
 #include "php_execute_private.h"
 #include "php_globals.h"
+#include "php_txn.h"
 #include "php_wrapper.h"
 
 tlib_parallel_info_t parallel_info
@@ -96,6 +97,156 @@ static void test_txn_restart_in_callstack(TSRMLS_D) {
 
   tlib_php_request_end();
 }
+
+#if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO
+/*
+ * With user functions enabled a call that is long enough gets a segment. With
+ * them disabled only a function with a wraprec does, however long the calls
+ * take, and no call leaves a segment open: the transaction has the same
+ * current segment before and after each call. expensive_min is 0, so every
+ * call is long enough.
+ */
+static void test_user_functions_enabled_setting(void) {
+  size_t segment_count;
+  nr_segment_t* current;
+  size_t root_children;
+  nrtime_t expensive_min = NR_PHP_PROCESS_GLOBALS(expensive_min);
+  zval* expr;
+
+  tlib_php_request_start();
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = 0;
+
+  tlib_pass_if_true(
+      "user functions are enabled by default", NRINI(user_functions_enabled),
+      "NRINI(user_functions_enabled)=%d", (int)NRINI(user_functions_enabled));
+
+  tlib_php_request_eval("function uf1() { return 4; }");
+  segment_count = NRPRG(txn)->segment_count;
+  expr = nr_php_call(NULL, "uf1");
+  tlib_pass_if_size_t_equal("enabled: a long enough call is kept",
+                            segment_count + 1, NRPRG(txn)->segment_count);
+  nr_php_zval_free(&expr);
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = expensive_min;
+  tlib_php_request_end();
+
+  tlib_php_request_start();
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = 0;
+  NRINI(user_functions_enabled) = 0;
+
+  tlib_php_request_eval("function uf2() { return 4; }");
+  tlib_php_request_eval("function uf3() { return 4; }");
+  tlib_php_request_eval("function uf4() { uf3(); uf2(); return 4; }");
+  tlib_php_request_eval("function uf5() { uf2(); uf3(); return 4; }");
+  nr_php_wrap_user_function(NR_PSTR("uf3"), test_add_metric_in_wrapper);
+  nr_php_wrap_user_function(NR_PSTR("uf5"), test_add_metric_in_wrapper);
+
+  segment_count = NRPRG(txn)->segment_count;
+  current = nr_php_txn_get_current_segment_php_context(NRPRG(txn));
+  expr = nr_php_call(NULL, "uf2");
+  tlib_pass_if_size_t_equal("disabled: a long enough call gets no segment",
+                            segment_count, NRPRG(txn)->segment_count);
+  tlib_pass_if_ptr_equal(
+      "disabled: no segment is left open", current,
+      nr_php_txn_get_current_segment_php_context(NRPRG(txn)));
+  nr_php_zval_free(&expr);
+
+  expr = nr_php_call(NULL, "uf3");
+  tlib_pass_if_size_t_equal("disabled: a function with a wraprec is kept",
+                            segment_count + 1, NRPRG(txn)->segment_count);
+  nr_php_zval_free(&expr);
+
+  segment_count = NRPRG(txn)->segment_count;
+  expr = nr_php_call(NULL, "uf4");
+  tlib_pass_if_size_t_equal(
+      "disabled: only the function with a wraprec is kept in a nested call",
+      segment_count + 1, NRPRG(txn)->segment_count);
+  tlib_pass_if_ptr_equal(
+      "disabled: nested calls leave no segment open", current,
+      nr_php_txn_get_current_segment_php_context(NRPRG(txn)));
+  nr_php_zval_free(&expr);
+
+  /*
+   * An unrecorded function called by a recorded one must not end the segment
+   * of its caller: the recorded function called after it is a child of the
+   * caller, so the root gains one child, not two.
+   */
+  segment_count = NRPRG(txn)->segment_count;
+  root_children = nr_segment_children_size(&NRPRG(txn)->segment_root->children);
+  expr = nr_php_call(NULL, "uf5");
+  tlib_pass_if_size_t_equal(
+      "disabled: a recorded function that calls an unrecorded one is kept once",
+      segment_count + 2, NRPRG(txn)->segment_count);
+  tlib_pass_if_size_t_equal(
+      "disabled: the recorded function called after an unrecorded one is a "
+      "child of the caller",
+      root_children + 1,
+      nr_segment_children_size(&NRPRG(txn)->segment_root->children));
+  tlib_pass_if_ptr_equal(
+      "disabled: the recorded function's segment is ended", current,
+      nr_php_txn_get_current_segment_php_context(NRPRG(txn)));
+  nr_php_zval_free(&expr);
+
+  NRINI(user_functions_enabled) = 1;
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = expensive_min;
+  tlib_php_request_end();
+}
+
+static int test_restart_after_count;
+
+/*
+ * Ends the transaction and starts another one, the root segment of which
+ * carries the wraprec, as the Laravel queue worker wrapper does.
+ */
+NR_PHP_WRAPPER(test_restart_txn_before) {
+  nr_segment_t* segment;
+
+  NR_UNUSED_SPECIALFN;
+
+  nr_php_txn_end(1, 0);
+  if (NR_SUCCESS == nr_php_txn_begin(NULL, NULL)) {
+    segment = nr_txn_get_current_segment(NRPRG(txn), NULL);
+    if (NULL != segment) {
+      segment->wraprec = wraprec;
+    }
+  }
+}
+NR_PHP_WRAPPER_END
+
+NR_PHP_WRAPPER(test_restart_txn_after) {
+  NR_UNUSED_SPECIALFN;
+  (void)wraprec;
+
+  test_restart_after_count += 1;
+}
+NR_PHP_WRAPPER_END
+
+/*
+ * With user functions disabled, a function with a wraprec that restarts the
+ * transaction and puts the wraprec on the new root segment still ends that
+ * segment, so its after callback runs.
+ */
+static void test_user_functions_disabled_root_with_wraprec(void) {
+  zval* expr;
+
+  tlib_php_request_start();
+  NRINI(user_functions_enabled) = 0;
+
+  tlib_php_request_eval("function uf6() { return 4; }");
+  nr_php_wrap_user_function_before_after_clean(
+      NR_PSTR("uf6"), test_restart_txn_before, test_restart_txn_after, NULL);
+
+  test_restart_after_count = 0;
+  expr = nr_php_call(NULL, "uf6");
+  tlib_pass_if_int_equal(
+      "disabled: the after callback of a function that restarts the "
+      "transaction runs",
+      1, test_restart_after_count);
+  nr_php_zval_free(&expr);
+
+  NRINI(user_functions_enabled) = 1;
+  tlib_php_request_end();
+}
+#endif /* PHP 8.0+ */
 
 static void test_php_cur_stack_depth(TSRMLS_D) {
   zval* expr;
@@ -248,6 +399,10 @@ static void test_user_instrumentation_from_file_txn_ignored() {
 void test_main(void* p NRUNUSED) {
   tlib_php_engine_create("" PTSRMLS_CC);
   test_add_segment_metric(TSRMLS_C);
+#if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO
+  test_user_functions_enabled_setting();
+  test_user_functions_disabled_root_with_wraprec();
+#endif
   test_txn_restart_in_callstack(TSRMLS_C);
   test_php_cur_stack_depth(TSRMLS_C);
   tlib_php_engine_destroy(TSRMLS_C);
