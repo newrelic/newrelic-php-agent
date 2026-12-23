@@ -875,7 +875,7 @@ static const char* nr_distributed_trace_convert_w3c_headers_traceparent(
       "(?P<parent_id>[0-9a-f]{16})-"
       "(?P<trace_flags>[0-9a-f]{2})"
       "(?P<additional>-.*)?$",
-      0, 0);
+      0);
 
   ss = nr_regex_match_capture(regex, traceparent, strlen(traceparent));
 
@@ -1071,7 +1071,7 @@ static const char* nr_distributed_trace_convert_w3c_headers_tracestate(
       "(?P<timestamp>[0-9]+)",
       header_key);
 
-  regex = nr_regex_create(regex_str, 0, 0);
+  regex = nr_regex_create(regex_str, 0);
 
   ss = nr_regex_match_capture(regex, header_value, strlen(header_value));
 
@@ -1300,14 +1300,15 @@ char* nr_distributed_trace_create_w3c_traceparent_header(const char* trace_id,
 }
 
 void nr_distributed_trace_handle_inbound_w3c_sampled_flag(
-        nr_distributed_trace_t* dt,
-        const nrobj_t* trace_headers,
+    nr_distributed_trace_t* dt,
+    const nrobj_t* trace_headers,
     nr_upstream_parent_sampling_control_t remote_parent_sampled,
     nr_upstream_parent_sampling_control_t remote_parent_not_sampled) {
   const nrobj_t* traceparent = NULL;
   int sampled = 0;
   nr_status_t parse_err = NR_FAILURE;
-  if (DEFAULT != remote_parent_sampled || DEFAULT != remote_parent_not_sampled) {
+  if (DEFAULT != remote_parent_sampled
+      || DEFAULT != remote_parent_not_sampled) {
     traceparent = nro_get_hash_value(trace_headers, "traceparent", &parse_err);
     if (nrunlikely(NULL == traceparent || NR_SUCCESS != parse_err)) {
       return;
