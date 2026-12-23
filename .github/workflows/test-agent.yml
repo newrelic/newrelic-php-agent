@@ -530,6 +530,12 @@ jobs:
         working-directory: ./php-agent
         run: |
           make test-services-start
+      - name: Build pcntl
+        shell: bash
+        run: |
+          # Built but not enabled: the tests that need it load it with PHPMODULES.
+          docker exec nr-php sh -c 'docker-php-ext-install pcntl > /tmp/pcntl-build.log 2>&1 || { cat /tmp/pcntl-build.log; exit 1; }; rm "$PHP_INI_DIR/conf.d/docker-php-ext-pcntl.ini"'
+          docker exec nr-php php -d extension=pcntl.so -r 'exit(function_exists("pcntl_fork") ? 0 : 1);'
       - name: Test events limits
         working-directory: ./php-agent
         shell: bash
@@ -622,6 +628,12 @@ jobs:
         working-directory: ./php-agent
         run: |
           make test-services-start
+      - name: Build pcntl
+        shell: bash
+        run: |
+          # Built but not enabled: the tests that need it load it with PHPMODULES.
+          docker exec nr-php sh -c 'docker-php-ext-install pcntl > /tmp/pcntl-build.log 2>&1 || { cat /tmp/pcntl-build.log; exit 1; }; rm "$PHP_INI_DIR/conf.d/docker-php-ext-pcntl.ini"'
+          docker exec nr-php php -d extension=pcntl.so -r 'exit(function_exists("pcntl_fork") ? 0 : 1);'
       - name: Test events limits
         working-directory: ./php-agent
         shell: bash
