@@ -1915,6 +1915,16 @@ static void nr_php_observer_attempt_call_cufa_handler(NR_EXECUTE_PROTO) {
   }
 }
 
+/*
+ * Purpose : Start the segment of a user function.
+ *
+ * Params  : 1. The call being started.
+ *
+ * Returns : Void.
+ *
+ * Notes   : With newrelic.instrumentation.user_functions_enabled off, no
+ *           segment is started for a function without a wraprec.
+ */
 static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   nr_segment_t* segment = NULL;
   nrtxn_t* txn;
@@ -1943,7 +1953,27 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
      */
     nr_php_observer_attempt_call_cufa_handler(NR_EXECUTE_ORIG_ARGS);
   }
+  /*
+   * Read the wraprec on every call, also when skipping. Zend fixes a
+   * function's handlers on its first call, but a tracer can be added later
+   * (newrelic_add_custom_tracer(), call_user_func_array, frameworks), and in
+   * a worker one PHP request spans many transactions. This read is the only
+   * way a late tracer takes effect.
+   */
   wraprec = nr_php_get_wraprec(execute_data->func);
+
+  /*
+   * With user functions disabled, a function without a wraprec gets no
+   * segment. Drop the parent set for a fiber started inside another fiber;
+   * otherwise the next segment in any context takes it. As for any function
+   * that is not recorded, the work it calls is parented to the nearest
+   * recorded function on its own call stack, here the root of the fiber's
+   * context.
+   */
+  if (NULL == wraprec && !NRINI(user_functions_enabled)) {
+    NRPRG_SHARED(fiber_parent_segment) = NULL;
+    return;
+  }
 
   /* Only used for the next statement: the original function can end the
    * transaction. */
@@ -2193,6 +2223,57 @@ void nr_php_observer_fcall_begin(zend_execute_data* execute_data) {
   return;
 }
 
+/*
+ * Purpose : Tell whether the begin hook started no segment for a call, when
+ *           user functions are disabled.
+ *
+ * Params  : 1. The call being ended.
+ *
+ * Returns : True when no segment was started for the call, so the current
+ *           segment belongs to a caller and must not be ended.
+ *
+ * Notes   : The caller checks the setting. With user functions enabled, a
+ *           function without a wraprec has a segment, so call this only with
+ *           them disabled.
+ */
+static inline bool nr_php_observer_call_has_no_segment(
+    zend_execute_data* execute_data) {
+  nruserfn_t* func_wraprec;
+  nr_segment_t* current;
+
+  if (NULL == NRPRG(txn)) {
+    return false;
+  }
+
+  /* Begin starts no segment without a wraprec; read it again to match. */
+  func_wraprec = nr_php_get_wraprec(execute_data->func);
+  if (NULL == func_wraprec) {
+    return true;
+  }
+
+  /*
+   * Unlikely: a wraprec exists before a function is called or between
+   * calls, and begin then starts a segment that carries it. A mismatch
+   * means the function got its wraprec while running (it registered itself
+   * as a tracer) or starting the segment failed: no segment was started for
+   * this call, and the current one is a caller's.
+   */
+  current = nr_php_txn_get_current_segment_php_context(NRPRG(txn));
+  return nrunlikely(NULL == current || current->wraprec != func_wraprec);
+}
+
+/*
+ * Purpose : End the segment of a user function.
+ *
+ * Params  : 1. The call being ended.
+ *           2. The return value of the call.
+ *
+ * Returns : Void.
+ *
+ * Notes   : With newrelic.instrumentation.user_functions_enabled off, a
+ *           call for which begin started no segment must not end one, since
+ *           the current segment is its caller's.
+ */
 void nr_php_observer_fcall_end(zend_execute_data* execute_data,
                                zval* func_return_value) {
   /*
@@ -2211,7 +2292,10 @@ void nr_php_observer_fcall_end(zend_execute_data* execute_data,
   }
 
   if (nrlikely(1 == nr_php_recording())) {
-    nr_php_instrument_func_end(NR_EXECUTE_ORIG_ARGS);
+    if (NRINI(user_functions_enabled)
+        || !nr_php_observer_call_has_no_segment(execute_data)) {
+      nr_php_instrument_func_end(NR_EXECUTE_ORIG_ARGS);
+    }
   }
 
   NRPRG_CTX(php_cur_stack_depth) -= 1;
