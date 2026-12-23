@@ -88,14 +88,16 @@ func fixupSettings(php_executable string, env, settings map[string]string, ctx *
 	return phpSettings
 }
 
-// PhpTx constructs non-Web transactions to be executed by PHP.
-func PhpTx(src Script, env, settings map[string]string, ctx *Context) (Tx, error) {
+// PhpTx constructs non-Web transactions to be executed by PHP. Each of modules
+// is a "directive=value" setting that loads a module, passed in addition to
+// settings.
+func PhpTx(src Script, env, settings map[string]string, ctx *Context, modules ...string) (Tx, error) {
 	// Note: file path must be relative to the working directory.
 	var txn Tx
 
 	newSettings := fixupSettings(ctx.PHP, env, settings, ctx)
 
-	args := phpArgs(nil, filepath.Base(src.Name()), false, newSettings)
+	args := phpArgs(nil, filepath.Base(src.Name()), false, newSettings, modules...)
 
 	if ctx.Valgrind != "" && settings["newrelic.appname"] != "skipif" {
 		txn = &ValgrindCLI{
@@ -128,7 +130,7 @@ func PhpTx(src Script, env, settings map[string]string, ctx *Context) (Tx, error
 // of a CGI transaction is the same as the process that executes it.
 //
 // See: https://tools.ietf.org/html/rfc3875
-func CgiTx(src Script, env, settings map[string]string, headers http.Header, ctx *Context) (Tx, error) {
+func CgiTx(src Script, env, settings map[string]string, headers http.Header, ctx *Context, modules ...string) (Tx, error) {
 	var err error
 	var txn Tx
 
@@ -164,7 +166,7 @@ func CgiTx(src Script, env, settings map[string]string, headers http.Header, ctx
 				handler: &cgi.Handler{
 					Path: ctx.CGI,
 					Dir:  src.Dir(),
-					Args: phpArgs(nil, "", false, newSettings),
+					Args: phpArgs(nil, "", false, newSettings, modules...),
 				},
 			},
 			Valgrind: ctx.Valgrind,
@@ -195,7 +197,7 @@ func CgiTx(src Script, env, settings map[string]string, headers http.Header, ctx
 			handler: &cgi.Handler{
 				Path: ctx.CGI,
 				Dir:  src.Dir(),
-				Args: phpArgs(nil, "", false, newSettings),
+				Args: phpArgs(nil, "", false, newSettings, modules...),
 			},
 		}
 		tx.handler.Env = append(tx.handler.Env,
@@ -223,13 +225,17 @@ func CgiTx(src Script, env, settings map[string]string, headers http.Header, ctx
 }
 
 // phpArgs builds the command line for a PHP process.
-func phpArgs(args []string, file string, noConfig bool, settings map[string]string) []string {
+func phpArgs(args []string, file string, noConfig bool, settings map[string]string, modules ...string) []string {
 	if noConfig {
 		args = append(args, "-n")
 	}
 
 	for k, v := range settings {
 		args = append(args, "-d", k+"="+v)
+	}
+
+	for _, module := range modules {
+		args = append(args, "-d", module)
 	}
 
 	if len(file) > 0 {

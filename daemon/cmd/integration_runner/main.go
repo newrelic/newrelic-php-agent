@@ -361,6 +361,7 @@ func main() {
 	}
 
 	ctx.OPCacheModuleLoaded = integration.GetOPCacheModuleLoaded(*flagPHP, *flagCGI)
+	ctx.DefaultModules = integration.GetDefaultModules(*flagPHP, *flagCGI)
 	ctx.UseOPCache = !*flagOpcacheOff
 
 	// If the user provided a custom agent extension, use it.

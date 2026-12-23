@@ -200,9 +200,11 @@ func parseSettings(t *Test, content []byte) error {
 	return nil
 }
 
+// parsePHPModules keeps every line, in order, as "directive=value": unlike
+// INI settings, a test can load several modules with the same directive.
 func parsePHPModules(t *Test, content []byte) error {
 	trimmed := bytes.TrimSpace(content)
-	settings := make(map[string]string)
+	var modules []string
 	scanner := bufio.NewScanner(bytes.NewReader(trimmed))
 	delim := []byte("=")
 
@@ -212,7 +214,7 @@ func parsePHPModules(t *Test, content []byte) error {
 		case 2:
 			key, value := bytes.TrimSpace(parts[0]), bytes.TrimSpace(parts[1])
 			if len(key) > 0 {
-				settings[string(key)] = string(value)
+				modules = append(modules, string(key)+"="+string(value))
 			} else {
 				return errBadSetting
 			}
@@ -224,7 +226,7 @@ func parsePHPModules(t *Test, content []byte) error {
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	t.PhpModules = settings
+	t.PhpModules = modules
 	return nil
 }
 
