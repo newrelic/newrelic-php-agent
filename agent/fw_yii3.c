@@ -25,25 +25,35 @@
  * Names the transaction after the name of the route. This is
  * the default and preferred naming of transaction.
  */
-NR_PHP_WRAPPER(nr_yii3_router_get_route) {
+NR_PHP_WRAPPER(nr_yii3_router_set_route) {
   zval* route_zval = NULL;
+  zval* arg_name = NULL;
+  zval* res_zval = NULL;
 
   NR_UNUSED_SPECIALFN;
   (void)wraprec;
   NR_PHP_WRAPPER_REQUIRE_FRAMEWORK(NR_FW_YII3);
 
   route_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS);
-  if (nr_php_is_zval_non_empty_string(route_zval)) {
-    nr_txn_set_path("Yii3", NRPRG(txn), Z_STRVAL_P(route_zval),
-                    NR_PATH_TYPE_ACTION, NR_NOT_OK_TO_OVERWRITE);
+  if (nr_php_object_has_method(route_zval, "getData")) {
+    arg_name = nr_php_zval_alloc();
+    nr_php_zval_str(arg_name, "name");
+    res_zval = nr_php_call(route_zval, "getData", arg_name);
+
+    if (nr_php_is_zval_non_empty_string(res_zval)) {
+      nr_txn_set_path("Yii3", NRPRG(txn), Z_STRVAL_P(res_zval),
+                      NR_PATH_TYPE_ACTION, NR_NOT_OK_TO_OVERWRITE);
+    }
+    nr_php_zval_free(&res_zval);
+    nr_php_zval_free(&arg_name);
   }
   nr_php_arg_release(&route_zval);
 }
 NR_PHP_WRAPPER_END
 
 /*
- * This is the final resort to name a yii 3 transaction, and happens
- * very late in the request process. This is needed to name transactions
+ * This is the final resort to name a yii 3 transaction.
+ * This is needed to name transactions
  * in failure conditions such as "method not allowed"
  */
 NR_PHP_WRAPPER(nr_yii3_uri_with_path) {
@@ -59,36 +69,6 @@ NR_PHP_WRAPPER(nr_yii3_uri_with_path) {
                     NR_PATH_TYPE_URI, NR_OK_TO_OVERWRITE);
   }
   nr_php_arg_release(&route_zval);
-}
-NR_PHP_WRAPPER_END
-
-/*
- * Names the transaction after the uri being set to the current route.
- * This will not use the internal name for the route, but is necessary
- * for routes that do not match an explicitly known route.
- */
-NR_PHP_WRAPPER(nr_yii3_set_route_uri) {
-  zval* uri_zval = NULL;
-  zval* route_name = NULL;
-
-  NR_UNUSED_SPECIALFN;
-  (void)wraprec;
-  NR_PHP_WRAPPER_REQUIRE_FRAMEWORK(NR_FW_YII3);
-
-  uri_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS);
-  if (nr_php_is_zval_valid_object(uri_zval)) {
-    route_name = nr_php_call(uri_zval, "getPath");
-
-    if (nr_php_is_zval_non_empty_string(route_name)) {
-      nr_txn_set_path("Yii3", NRPRG(txn), Z_STRVAL_P(route_name),
-                      NR_PATH_TYPE_ACTION, NR_NOT_OK_TO_OVERWRITE);
-    }
-
-    nr_php_zval_free(&route_name);
-  }
-
-end:
-  nr_php_arg_release(&uri_zval);
 }
 NR_PHP_WRAPPER_END
 
@@ -126,12 +106,8 @@ void nr_yii3_enable() {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO \
     && !defined OVERWRITE_ZEND_EXECUTE_DATA
   nr_php_wrap_user_function_before_after_clean(
-      NR_PSTR("Yiisoft\\Router\\RouteCollection::getRoute"),
-      nr_yii3_router_get_route, NULL, NULL);
-
-  nr_php_wrap_user_function_before_after_clean(
-      NR_PSTR("Yiisoft\\Router\\CurrentRoute::setUri"), nr_yii3_set_route_uri,
-      NULL, NULL);
+      NR_PSTR("Yiisoft\\Router\\CurrentRoute::setRouteWithArguments"),
+      nr_yii3_router_set_route, NULL, NULL);
 
   nr_php_wrap_user_function_before_after_clean(
       NR_PSTR("HttpSoft\\Message\\Uri::withPath"), nr_yii3_uri_with_path, NULL,
