@@ -14,7 +14,7 @@ generator, not from its copy of the parent's.
 /*SKIPIF
 <?php
 if (!function_exists('pcntl_fork')) {
-  die("skip: pcntl extension required\n");
+  die("warn: pcntl extension required\n");
 }
 */
 
