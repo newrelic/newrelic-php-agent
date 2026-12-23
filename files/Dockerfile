@@ -97,6 +97,9 @@ COPY --from=composer ["/usr/bin/composer", "/usr/bin/composer"]
 #   the mysql tests a separate machine running mysql server 5.6 is required.
 RUN docker-php-ext-install mysqli pdo pdo_mysql pdo_pgsql
 
+# build pcntl, without enabling it, for the tests that load it with PHPMODULES:
+RUN docker-php-ext-install pcntl && rm "$PHP_INI_DIR/conf.d/docker-php-ext-pcntl.ini"
+
 # install redis extension required by test_redis:
 RUN \
   php_cmp=$(php -r "echo version_compare(PHP_VERSION, '7.4.0', '>=');"); \

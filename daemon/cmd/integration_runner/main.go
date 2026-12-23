@@ -361,6 +361,7 @@ func main() {
 	}
 
 	ctx.OPCacheModuleLoaded = integration.GetOPCacheModuleLoaded(*flagPHP, *flagCGI)
+	ctx.DefaultModules = integration.GetDefaultModules(*flagPHP, *flagCGI)
 	ctx.UseOPCache = !*flagOpcacheOff
 
 	// If the user provided a custom agent extension, use it.
@@ -518,6 +519,24 @@ func retryTests(testsToRun chan *integration.Test, numWorkers int) {
 	wg.Wait()
 }
 
+// stoppedBySkipIf marks t as skipped or warned when the output of its SKIPIF
+// section starts with "skip" or "warn:", and reports whether it did. A warn
+// stops the test as a skip does, but counts as a warning, which -warnisfail
+// turns into a failure of the run.
+func stoppedBySkipIf(t *integration.Test, body []byte) bool {
+	if skipRE.Match(body) {
+		t.Skip(string(bytes.TrimSpace(head(body))))
+		return true
+	}
+
+	if warnRE.Match(body) {
+		t.Warn(string(bytes.TrimSpace(head(body))))
+		return true
+	}
+
+	return false
+}
+
 func runTest(t *integration.Test) {
 	if nil != t.Err {
 		return
@@ -537,15 +556,7 @@ func runTest(t *integration.Test) {
 			return
 		}
 
-		if skipRE.Match(body) {
-			reason := string(bytes.TrimSpace(head(body)))
-			t.Skip(reason)
-			return
-		}
-
-		if warnRE.Match(body) && *flagWarnIsFail {
-			reason := string(bytes.TrimSpace(head(body)))
-			t.Warn(reason)
+		if stoppedBySkipIf(t, body) {
 			return
 		}
 	}

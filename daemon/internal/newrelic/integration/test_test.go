@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"maps"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/newrelic/newrelic-php-agent/daemon/internal/newrelic/sysinfo"
@@ -178,5 +179,87 @@ func TestMerge(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("%d. %s - got: %s; want %s", i, tt.name, got, tt.want)
 		}
+	}
+}
+
+func TestParsePHPModulesKeepsEveryLine(t *testing.T) {
+	test := NewTest("modules")
+	content := []byte("\nextension=pcntl.so\nextension = posix.so\nzend_extension=opcache.so\n")
+
+	if err := parsePHPModules(test, content); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"extension=pcntl.so", "extension=posix.so", "zend_extension=opcache.so"}
+	if !reflect.DeepEqual(test.PhpModules, want) {
+		t.Errorf("PhpModules = %q, want %q", test.PhpModules, want)
+	}
+}
+
+func TestHandlePHPModules(t *testing.T) {
+	ctx := &Context{
+		PHP: "php",
+		CGI: "php-cgi",
+		DefaultModules: map[string]map[string]bool{
+			"php":     {"posix": true, "zend opcache": true},
+			"php-cgi": {},
+		},
+	}
+	test := NewTest("modules")
+	test.PhpModules = []string{"zend_extension=opcache.so", "extension=pcntl.so", "extension=/ext/posix.so"}
+
+	// OPcache is left to the runner, and a module loaded by default isn't
+	// loaded again.
+	if got, want := test.HandlePHPModules("php", ctx), []string{"extension=pcntl.so"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("php: got %q, want %q", got, want)
+	}
+	if got, want := test.HandlePHPModules("php-cgi", ctx), []string{"extension=pcntl.so", "extension=/ext/posix.so"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("php-cgi: got %q, want %q", got, want)
+	}
+}
+
+// phpSettings returns the values of the -d options in args.
+func phpSettings(args []string) []string {
+	var settings []string
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-d" {
+			settings = append(settings, args[i+1])
+		}
+	}
+	return settings
+}
+
+func TestPHPModulesLoadBesidesTheAgentInTheRunOnly(t *testing.T) {
+	ctx := NewContext("php", "php-cgi")
+	ctx.Settings = map[string]string{"extension": "/agent/newrelic.so"}
+	ctx.OPCacheModuleLoaded = map[string]bool{"php": true, "php-cgi": true}
+	ctx.UseOPCache = true
+
+	test := NewTest("modules")
+	test.Path = "test_modules.php"
+	test.rawSkipIf = []byte("<?php\n")
+	test.PhpModules = []string{"extension=pcntl.so"}
+
+	run, err := test.MakeRun(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := phpSettings(run.(*CLI).Args)
+	for _, want := range []string{"extension=/agent/newrelic.so", "extension=pcntl.so"} {
+		if !slices.Contains(settings, want) {
+			t.Errorf("run settings %q don't include %q", settings, want)
+		}
+	}
+
+	skipIf, err := test.MakeSkipIf(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings = phpSettings(skipIf.(*tempFileWrapper).tx.(*CLI).Args)
+	if !slices.Contains(settings, "extension=/agent/newrelic.so") {
+		t.Errorf("SKIPIF settings %q don't include the agent", settings)
+	}
+	if slices.Contains(settings, "extension=pcntl.so") {
+		t.Errorf("SKIPIF settings %q include a PHPMODULES module", settings)
 	}
 }

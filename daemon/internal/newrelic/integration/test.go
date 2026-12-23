@@ -66,7 +66,7 @@ type Test struct {
 	rawSkipIf  []byte
 	Env        map[string]string
 	Settings   map[string]string
-	PhpModules map[string]string
+	PhpModules []string // "directive=value", e.g. "extension=pcntl.so"
 	headers    http.Header
 
 	// When non-empty describes why failed should be true after the test
@@ -199,23 +199,26 @@ func merge(a, b map[string]string) map[string]string {
 	return merged
 }
 
-// checks the context to see if opcache is loaded by default
-// and then handles the PHP modules requests to make sure
-// we don't load opcache.so if it is already loaded by default
-func (t *Test) HandlePHPModules(php_executable string, ctx *Context) map[string]string {
-	// two cases:
-	// 1. Web test and php-cgi has opcache.so loaded by default - remove any PHPMODULE spec for opcache.so
-	// 2. PHP test and php has opcache.so loaded by default - remove any PHPMODULE spec for opcache.so
-	phpModulesCopy := make(map[string]string)
-	if ctx.OPCacheModuleLoaded[php_executable] {
-		for k, v := range t.PhpModules {
-			if !strings.Contains(v, "opcache.so") {
-				phpModulesCopy[k] = v
-			}
+// HandlePHPModules returns the PHPMODULES entries that the test run loads with
+// php_executable. OPcache is left out: the runner loads opcache.so itself when
+// the executable doesn't load it by default (see fixupSettings). So is a module
+// that the executable already loads by default, because PHP warns when a
+// module is loaded twice.
+func (t *Test) HandlePHPModules(php_executable string, ctx *Context) []string {
+	var modules []string
+
+	for _, module := range t.PhpModules {
+		_, file, _ := strings.Cut(module, "=")
+		if strings.Contains(file, "opcache.so") {
+			continue
 		}
+		if ctx.DefaultModules[php_executable][ModuleName(file)] {
+			continue
+		}
+		modules = append(modules, module)
 	}
 
-	return phpModulesCopy
+	return modules
 }
 
 func (t *Test) MakeRun(ctx *Context) (Tx, error) {
@@ -248,13 +251,14 @@ func (t *Test) MakeRun(ctx *Context) (Tx, error) {
 		return nil, fmt.Errorf("unknown test type for %s", t.Path)
 	}
 
-	phpModulesCopy := t.HandlePHPModules(php_executable, ctx)
-	settings = merge(settings, phpModulesCopy)
+	// Modules are passed besides the settings, not merged into them: the
+	// agent itself is the "extension" setting.
+	modules := t.HandlePHPModules(php_executable, ctx)
 
 	if t.IsWeb() {
-		return CgiTx(ScriptFile(t.Path), t.Env, settings, headers, ctx)
+		return CgiTx(ScriptFile(t.Path), t.Env, settings, headers, ctx, modules...)
 	}
-	return PhpTx(ScriptFile(t.Path), t.Env, settings, ctx)
+	return PhpTx(ScriptFile(t.Path), t.Env, settings, ctx, modules...)
 }
 
 func (t *Test) MakeSkipIf(ctx *Context) (Tx, error) {
@@ -273,10 +277,8 @@ func (t *Test) MakeSkipIf(ctx *Context) (Tx, error) {
 		data: t.rawSkipIf,
 	}
 
-	// handle the PHPMODULES directive
-	phpModulesCopy := t.HandlePHPModules(ctx.PHP, ctx)
-	settings = merge(settings, phpModulesCopy)
-
+	// SKIPIF runs without the PHPMODULES modules, so that it can check that
+	// they are available before the test run loads them.
 	return PhpTx(src, t.Env, settings, ctx)
 }
 
