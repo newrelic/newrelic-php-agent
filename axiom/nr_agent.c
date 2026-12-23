@@ -37,6 +37,7 @@ nrapplist_t* nr_agent_applist = 0;
 static nrthread_mutex_t nr_agent_daemon_mutex = NRTHREAD_MUTEX_INITIALIZER;
 static nrt_thread_local bool nr_agent_daemon_mutex_held_by_self = false;
 static int nr_agent_daemon_fd = -1;
+static int nr_agent_daemon_fd_pid = -1; /* the process that made the fd */
 
 static struct sockaddr_in nr_agent_daemon_inaddr;
 static struct sockaddr_in6 nr_agent_daemon_inaddr6;
@@ -489,6 +490,22 @@ static int nr_get_daemon_fd_internal(int log_warning_on_connect_failure) {
   int fl;
   nr_agent_connection_state_t state_before_connect;
 
+  if ((-1 != nr_agent_daemon_fd) && (nr_getpid() != nr_agent_daemon_fd_pid)) {
+    /*
+     * The connection was inherited across fork(), and the process that made
+     * it may still be using it. Sharing it would interleave the messages and
+     * replies of both processes on one stream. Close only this process's copy
+     * (shutdown() would end the connection for the other process too) and
+     * make a new connection.
+     */
+    nrl_debug(NRL_DAEMON,
+              "daemon connection fd=%d was made by pid=%d; reconnecting",
+              nr_agent_daemon_fd, nr_agent_daemon_fd_pid);
+    nr_close(nr_agent_daemon_fd);
+    nr_agent_daemon_fd = -1;
+    nr_agent_connection_state = NR_AGENT_CONNECTION_STATE_START;
+  }
+
   if (NR_AGENT_CONNECTION_STATE_CONNECTED == nr_agent_connection_state) {
     return nr_agent_daemon_fd;
   }
@@ -498,6 +515,7 @@ static int nr_get_daemon_fd_internal(int log_warning_on_connect_failure) {
     if (-1 == nr_agent_daemon_fd) {
       return -1;
     }
+    nr_agent_daemon_fd_pid = nr_getpid();
   }
 
   state_before_connect = nr_agent_connection_state;
@@ -660,6 +678,7 @@ static void nr_set_daemon_fd_locked(int fd) {
   }
 
   nr_agent_daemon_fd = fd;
+  nr_agent_daemon_fd_pid = nr_getpid();
   nr_agent_last_cant_connect_warning = 0;
   nr_agent_connection_state = NR_AGENT_CONNECTION_STATE_START;
 

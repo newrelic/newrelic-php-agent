@@ -117,6 +117,7 @@ TEST_BINARIES = \
 	tests/test_php_execute \
 	tests/test_php_minit \
 	tests/test_php_observer \
+	tests/test_php_rshutdown \
 	tests/test_php_stack \
 	tests/test_php_stacked_segment \
 	tests/test_php_txn \
