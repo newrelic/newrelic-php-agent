@@ -25,6 +25,11 @@
 
 #include "util_syscalls.h"
 
+#ifdef NR_XSTAT_VER
+extern int __xstat(int ver, const char* path, struct stat* buf);
+#define stat(p, b) __xstat(NR_XSTAT_VER, (p), (b))
+#endif
+
 int nr_accept(int sock, struct sockaddr* address, socklen_t* address_len_p) {
   return (accept)(sock, address, address_len_p);
 }
@@ -182,7 +187,7 @@ int nr_socket(int dmn, int stp, int prt) {
 }
 
 int nr_stat(const char* path, struct stat* statbuf) {
-  return (stat)(path, statbuf);
+  return stat(path, statbuf);
 }
 
 int nr_unlink(const char* name) {
