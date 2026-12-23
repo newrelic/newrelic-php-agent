@@ -22,7 +22,7 @@
 #define PHP_PACKAGE_NAME "yiisoft/yii-runner"
 
 /*
- * Names the transaction after the name of the route. This is 
+ * Names the transaction after the name of the route. This is
  * the default and preferred naming of transaction.
  */
 NR_PHP_WRAPPER(nr_yii3_router_get_route) {
@@ -62,7 +62,6 @@ NR_PHP_WRAPPER(nr_yii3_uri_with_path) {
 }
 NR_PHP_WRAPPER_END
 
-
 /*
  * Names the transaction after the uri being set to the current route.
  * This will not use the internal name for the route, but is necessary
@@ -78,7 +77,6 @@ NR_PHP_WRAPPER(nr_yii3_set_route_uri) {
 
   uri_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS);
   if (nr_php_is_zval_valid_object(uri_zval)) {
-    
     route_name = nr_php_call(uri_zval, "getPath");
 
     if (nr_php_is_zval_non_empty_string(route_name)) {
@@ -93,7 +91,6 @@ end:
   nr_php_arg_release(&uri_zval);
 }
 NR_PHP_WRAPPER_END
-
 
 NR_PHP_WRAPPER(nr_yii3_error_handler_wrapper) {
   zval* exception = NULL;
@@ -128,33 +125,31 @@ NR_PHP_WRAPPER_END
 void nr_yii3_enable() {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO \
     && !defined OVERWRITE_ZEND_EXECUTE_DATA
-    nr_php_wrap_user_function_before_after_clean(
+  nr_php_wrap_user_function_before_after_clean(
       NR_PSTR("Yiisoft\\Router\\RouteCollection::getRoute"),
       nr_yii3_router_get_route, NULL, NULL);
 
   nr_php_wrap_user_function_before_after_clean(
-      NR_PSTR("Yiisoft\\Router\\CurrentRoute::setUri"),
-      nr_yii3_set_route_uri, NULL, NULL);
+      NR_PSTR("Yiisoft\\Router\\CurrentRoute::setUri"), nr_yii3_set_route_uri,
+      NULL, NULL);
 
   nr_php_wrap_user_function_before_after_clean(
-      NR_PSTR("HttpSoft\\Message\\Uri::withPath"),
-      nr_yii3_uri_with_path, NULL, NULL);
+      NR_PSTR("HttpSoft\\Message\\Uri::withPath"), nr_yii3_uri_with_path, NULL,
+      NULL);
 
   if (!NRINI(ignore_framework_error_exception_handler)) {
     /*
      * Wrap the deprecated error handler
      */
-    nr_php_wrap_user_function(
-        NR_PSTR("Yiisoft\\ErrorHandler\\Factory\\"
-                "ThrowableResponseFactory::create"),
-        nr_yii3_error_handler_wrapper);
+    nr_php_wrap_user_function(NR_PSTR("Yiisoft\\ErrorHandler\\Factory\\"
+                                      "ThrowableResponseFactory::create"),
+                              nr_yii3_error_handler_wrapper);
     /*
      * Wrap the current error handler
      */
-    nr_php_wrap_user_function(
-        NR_PSTR("Yiisoft\\ErrorHandler\\"
-                "ThrowableResponseFactory::create"),
-        nr_yii3_error_handler_wrapper);
+    nr_php_wrap_user_function(NR_PSTR("Yiisoft\\ErrorHandler\\"
+                                      "ThrowableResponseFactory::create"),
+                              nr_yii3_error_handler_wrapper);
   }
 
   if (NRINI(vulnerability_management_package_detection_enabled)) {
@@ -164,5 +159,5 @@ void nr_yii3_enable() {
 
   nr_txn_suggest_package_supportability_metric(NRPRG(txn), PHP_PACKAGE_NAME,
                                                PHP_PACKAGE_VERSION_UNKNOWN);
-#endif //OAPI
+#endif  // OAPI
 }
