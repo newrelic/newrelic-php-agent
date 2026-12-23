@@ -11,6 +11,14 @@ agent has started, and each worker must draw its ids from its own random number
 generator, not from its copy of the parent's.
 */
 
+/*SKIPIF
+<?php
+if (!extension_loaded('pcntl')
+    && !file_exists(ini_get('extension_dir') . '/pcntl.so')) {
+  die("warn: pcntl extension required\n");
+}
+*/
+
 /*PHPMODULES
 extension=pcntl.so
 */
@@ -24,14 +32,6 @@ ok - forked children have different trace ids
 */
 
 require_once(realpath(dirname(__FILE__)) . '/../../../include/tap.php');
-
-/*
- * Warn here rather than in SKIPIF: the integration runner ignores a warn from
- * SKIPIF unless -warnisfail is given, and would run the test without pcntl.
- */
-if (!function_exists('pcntl_fork')) {
-  die("warn: pcntl extension required\n");
-}
 
 function trace_id_from_forked_child() {
   $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
