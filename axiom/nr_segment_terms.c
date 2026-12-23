@@ -186,7 +186,7 @@ nr_segment_terms_rule_t* nr_segment_terms_rule_create(const char* prefix,
   /*
    * Compile the regular expression.
    */
-  rule->re = nr_regex_create(regex, NR_REGEX_ANCHORED | NR_REGEX_CASELESS, 1);
+  rule->re = nr_regex_create(regex, NR_REGEX_ANCHORED | NR_REGEX_CASELESS);
   if (NULL == rule->re) {
     nr_segment_terms_rule_destroy(&rule);
     goto end;
