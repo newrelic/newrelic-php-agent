@@ -26,23 +26,18 @@
  * the default and preferred naming of transaction.
  */
 NR_PHP_WRAPPER(nr_yii3_router_get_route) {
-  char* transaction_name = NULL;
   zval* route_zval = NULL;
-  int name_len;
 
   NR_UNUSED_SPECIALFN;
   (void)wraprec;
   NR_PHP_WRAPPER_REQUIRE_FRAMEWORK(NR_FW_YII3);
 
-  route_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS TSRMLS_CC);
+  route_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS);
   if (nr_php_is_zval_non_empty_string(route_zval)) {
-    name_len = Z_STRLEN_P(route_zval);
-
-    transaction_name = nr_strndup(Z_STRVAL_P(route_zval), name_len);
-
-    nr_txn_set_path("Yii3", NRPRG(txn), transaction_name,
+    nr_txn_set_path("Yii3", NRPRG(txn), Z_STRVAL_P(route_zval),
                     NR_PATH_TYPE_ACTION, NR_NOT_OK_TO_OVERWRITE);
   }
+  nr_php_arg_release(&route_zval);
 }
 NR_PHP_WRAPPER_END
 
@@ -52,23 +47,18 @@ NR_PHP_WRAPPER_END
  * in failure conditions such as "method not allowed"
  */
 NR_PHP_WRAPPER(nr_yii3_uri_with_path) {
-  char* transaction_name = NULL;
   zval* route_zval = NULL;
-  int name_len;
 
   NR_UNUSED_SPECIALFN;
   (void)wraprec;
   NR_PHP_WRAPPER_REQUIRE_FRAMEWORK(NR_FW_YII3);
 
-  route_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS TSRMLS_CC);
+  route_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS);
   if (nr_php_is_zval_non_empty_string(route_zval)) {
-    name_len = Z_STRLEN_P(route_zval);
-
-    transaction_name = nr_strndup(Z_STRVAL_P(route_zval), name_len);
-
-    nr_txn_set_path("Yii3", NRPRG(txn), transaction_name,
+    nr_txn_set_path("Yii3", NRPRG(txn), Z_STRVAL_P(route_zval),
                     NR_PATH_TYPE_URI, NR_OK_TO_OVERWRITE);
   }
+  nr_php_arg_release(&route_zval);
 }
 NR_PHP_WRAPPER_END
 
@@ -79,35 +69,28 @@ NR_PHP_WRAPPER_END
  * for routes that do not match an explicitly known route.
  */
 NR_PHP_WRAPPER(nr_yii3_set_route_uri) {
-  char* transaction_name = NULL;
   zval* uri_zval = NULL;
   zval* route_name = NULL;
-  zval* route_data_arg = NULL;
-  int name_len;
 
   NR_UNUSED_SPECIALFN;
   (void)wraprec;
   NR_PHP_WRAPPER_REQUIRE_FRAMEWORK(NR_FW_YII3);
 
-  uri_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS TSRMLS_CC);
+  uri_zval = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS);
   if (nr_php_is_zval_valid_object(uri_zval)) {
     
     route_name = nr_php_call(uri_zval, "getPath");
 
     if (nr_php_is_zval_non_empty_string(route_name)) {
-      name_len = Z_STRLEN_P(route_name);
-      transaction_name = nr_strndup(Z_STRVAL_P(route_name), name_len);
-      nr_txn_set_path("Yii3", NRPRG(txn), transaction_name, NR_PATH_TYPE_ACTION,
-                      NR_NOT_OK_TO_OVERWRITE);
+      nr_txn_set_path("Yii3", NRPRG(txn), Z_STRVAL_P(route_name),
+                      NR_PATH_TYPE_ACTION, NR_NOT_OK_TO_OVERWRITE);
     }
 
     nr_php_zval_free(&route_name);
-    nr_php_zval_free(&route_data_arg);
   }
 
 end:
-  nr_php_zval_free(&uri_zval);
-  nr_free(transaction_name);
+  nr_php_arg_release(&uri_zval);
 }
 NR_PHP_WRAPPER_END
 
@@ -120,7 +103,7 @@ NR_PHP_WRAPPER(nr_yii3_error_handler_wrapper) {
 
   NR_PHP_WRAPPER_REQUIRE_FRAMEWORK(NR_FW_YII3);
 
-  exception = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS TSRMLS_CC);
+  exception = nr_php_arg_get(1, NR_EXECUTE_ORIG_ARGS);
   if (!nr_php_is_zval_valid_object(exception)) {
     nrl_verbosedebug(NRL_FRAMEWORK, "%s: exception is NULL or not an object",
                      __func__);
@@ -130,7 +113,7 @@ NR_PHP_WRAPPER(nr_yii3_error_handler_wrapper) {
   if (NR_SUCCESS
       != nr_php_error_record_exception(
           NRPRG(txn), exception, nr_php_error_get_priority(E_ERROR), true,
-          "Uncaught exception ", &NRPRG_SHARED(exception_filters) TSRMLS_CC)) {
+          "Uncaught exception ", &NRPRG_SHARED(exception_filters))) {
     nrl_verbosedebug(NRL_FRAMEWORK, "%s: unable to record exception", __func__);
   }
 
@@ -142,7 +125,7 @@ NR_PHP_WRAPPER_END
 /*
  * Enable Yii3 instrumentation.
  */
-void nr_yii3_enable(TSRMLS_D) {
+void nr_yii3_enable() {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO \
     && !defined OVERWRITE_ZEND_EXECUTE_DATA
     nr_php_wrap_user_function_before_after_clean(
@@ -164,14 +147,14 @@ void nr_yii3_enable(TSRMLS_D) {
     nr_php_wrap_user_function(
         NR_PSTR("Yiisoft\\ErrorHandler\\Factory\\"
                 "ThrowableResponseFactory::create"),
-        nr_yii3_error_handler_wrapper TSRMLS_CC);
+        nr_yii3_error_handler_wrapper);
     /*
      * Wrap the current error handler
      */
     nr_php_wrap_user_function(
         NR_PSTR("Yiisoft\\ErrorHandler\\"
                 "ThrowableResponseFactory::create"),
-        nr_yii3_error_handler_wrapper TSRMLS_CC);
+        nr_yii3_error_handler_wrapper);
   }
 
   if (NRINI(vulnerability_management_package_detection_enabled)) {
