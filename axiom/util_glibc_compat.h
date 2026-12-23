@@ -5,6 +5,16 @@
 #ifndef UTIL_GLIBC_COMPAT_HDR
 #define UTIL_GLIBC_COMPAT_HDR
 
+/*
+ * The purpose of this file is to pin newer glibc symbol versions that are
+ * incompatible with older, supported operating systems. This allows us to build
+ * the agent on a newer OS with a higher glibc version while maintaining
+ * compatibility with older systems and older glibc versions.
+ * When a symbol with a new version is encountered, it should be added here.
+ * This file is included in nr_axiom.h, since the source files in agent/ and
+ * axiom/ already include it.
+ */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
