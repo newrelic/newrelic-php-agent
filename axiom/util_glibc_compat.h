@@ -21,7 +21,6 @@
 
 #if defined(__GLIBC__)
 #if (((__GLIBC__) > 2) || (((__GLIBC__) == 2) && ((__GLIBC_MINOR__) > 17)))
-#define NR_GLIBC_COMPAT 1
 #if defined(__x86_64__)
 #define NR_XSTAT_VER 1
 __asm__(".symver pow,pow@GLIBC_2.2.5");
