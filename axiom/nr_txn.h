@@ -254,6 +254,15 @@ typedef struct _nr_composer_info_t {
 typedef uint32_t nrtxntype_t;
 
 /*
+ * A user function that has started, but that has no segment yet. See
+ * nr_txn_defer_segment().
+ */
+typedef struct _nr_deferred_segment_t {
+  const void* frame;   /* Identifies the call; compared, never dereferenced */
+  nrtime_t start_time; /* Start of the call, relative to the transaction */
+} nr_deferred_segment_t;
+
+/*
  * The main transaction structure
  */
 typedef struct _nrtxn_t {
@@ -289,6 +298,13 @@ typedef struct _nrtxn_t {
                                           default parent stack. Only used with
                                           PHP < 8.0. Do not use with OAPI; it is
                                           not setup to utilize this.*/
+  nr_deferred_segment_t*
+      deferred_segments; /* Calls on the main context that have started and
+                            have no segment yet, outermost first. All of them
+                            started after the segment on top of
+                            default_parent_stack. */
+  size_t deferred_segments_used;     /* Number of deferred segments */
+  size_t deferred_segments_capacity; /* Allocated deferred segments */
   size_t segment_count; /* A count of segments for this transaction, maintained
                            throughout the life of this transaction */
   nr_minmax_heap_t*
@@ -1195,6 +1211,67 @@ extern nr_status_t nr_txn_set_context_stack(nrtxn_t* txn,
  *           later lookup of the index finds no stack.
  */
 extern nr_status_t nr_txn_remove_context_stack(nrtxn_t* txn, int idx);
+
+/*
+ * Purpose : Record that a call has started on the main context, without
+ *           creating a segment for it.
+ *
+ *           Most user functions end without anything having looked at their
+ *           segment, and the segment is then discarded. Such a call only needs
+ *           its start time. The segment is created by
+ *           nr_txn_start_deferred_segments() if something needs it, with the
+ *           start time recorded here.
+ *
+ * Params  : 1. The transaction, which must be recording.
+ *           2. A pointer that identifies the call until it ends.
+ */
+extern void nr_txn_defer_segment(nrtxn_t* txn, const void* frame);
+
+/*
+ * Purpose : Create the segments of all deferred calls, outermost first.
+ *
+ *           Afterwards the segment stack of the main context is what it would
+ *           have been if every call had started its segment right away. This is
+ *           called by every function that reads or changes that stack, so
+ *           callers of those functions do not need to call it.
+ *
+ * Params  : 1. The transaction.
+ */
+extern void nr_txn_start_deferred_segments(nrtxn_t* txn);
+
+/*
+ * Purpose : Get the innermost deferred call if it is the given one.
+ *
+ * Params  : 1. The transaction.
+ *           2. The pointer given to nr_txn_defer_segment().
+ *
+ * Returns : The deferred call, or NULL if the call was not deferred or if its
+ *           segment has been created since.
+ */
+static inline const nr_deferred_segment_t* nr_txn_get_deferred_segment(
+    const nrtxn_t* txn,
+    const void* frame) {
+  const nr_deferred_segment_t* deferred;
+
+  if (nrunlikely(NULL == txn) || 0 == txn->deferred_segments_used) {
+    return NULL;
+  }
+
+  deferred = &txn->deferred_segments[txn->deferred_segments_used - 1];
+
+  return (frame == deferred->frame) ? deferred : NULL;
+}
+
+/*
+ * Purpose : Forget the innermost deferred call, which ended without needing a
+ *           segment.
+ *
+ * Params  : 1. The transaction, for which nr_txn_get_deferred_segment() has
+ *              returned the call.
+ */
+static inline void nr_txn_drop_deferred_segment(nrtxn_t* txn) {
+  txn->deferred_segments_used -= 1;
+}
 
 /*
  * Purpose : Get a pointer to the currently-executing segment for a given

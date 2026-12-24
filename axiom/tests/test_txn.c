@@ -8363,6 +8363,120 @@ static void test_finalize_parent_stacks(void) {
   nr_txn_destroy(&txn);
 }
 
+static void test_deferred_segments(void) {
+  nrapp_t app = {.state = NR_APP_OK};
+  nrtxnopt_t opts = {0};
+  nrtxn_t* txn;
+  nr_segment_t* outer;
+  nr_segment_t* inner;
+  nr_segment_t* async;
+  nrtime_t outer_start;
+  nrtime_t inner_start;
+  size_t allocated;
+  size_t i;
+  int frames[NR_STACK_DEFAULT_CAPACITY + 1] = {0};
+
+  /*
+   * Test : Bad parameters. Don't crash.
+   */
+  nr_txn_defer_segment(NULL, &frames[0]);
+  nr_txn_start_deferred_segments(NULL);
+  tlib_pass_if_null("A NULL txn has no deferred segment",
+                    nr_txn_get_deferred_segment(NULL, &frames[0]));
+
+  txn = nr_txn_begin(&app, &opts, NULL, NULL);
+  allocated = nr_txn_allocated_segment_count(txn);
+
+  /*
+   * Test : A call that ends without anything looking at its segment never gets
+   *        one.
+   */
+  tlib_pass_if_null("Nothing is deferred in a new transaction",
+                    nr_txn_get_deferred_segment(txn, &frames[0]));
+  nr_txn_defer_segment(txn, &frames[0]);
+  nr_txn_defer_segment(txn, &frames[1]);
+  tlib_pass_if_null("Only the innermost call is found",
+                    nr_txn_get_deferred_segment(txn, &frames[0]));
+  tlib_pass_if_not_null("The innermost call is found",
+                        nr_txn_get_deferred_segment(txn, &frames[1]));
+  nr_txn_drop_deferred_segment(txn);
+  tlib_pass_if_not_null("The outer call is the innermost one again",
+                        nr_txn_get_deferred_segment(txn, &frames[0]));
+  nr_txn_drop_deferred_segment(txn);
+  tlib_pass_if_size_t_equal("No segment was allocated", allocated,
+                            nr_txn_allocated_segment_count(txn));
+  tlib_pass_if_ptr_equal("The root is still the current segment",
+                         txn->segment_root,
+                         nr_txn_get_current_segment(txn, NULL));
+
+  /*
+   * Test : Getting the current segment creates the segments of all calls, with
+   *        the parents and the start times they would have had.
+   */
+  nr_txn_defer_segment(txn, &frames[0]);
+  nr_txn_defer_segment(txn, &frames[1]);
+  txn->deferred_segments[0].start_time = outer_start = 10;
+  txn->deferred_segments[1].start_time = inner_start = 20;
+  inner = nr_txn_get_current_segment(txn, NULL);
+  outer = inner->parent;
+  tlib_pass_if_time_equal("The inner segment has its start time", inner_start,
+                          inner->start_time);
+  tlib_pass_if_time_equal("The outer segment has its start time", outer_start,
+                          outer->start_time);
+  tlib_pass_if_ptr_equal("The outer segment is a child of the root",
+                         txn->segment_root, outer->parent);
+  tlib_pass_if_null("The inner call is not deferred any more",
+                    nr_txn_get_deferred_segment(txn, &frames[1]));
+
+  /*
+   * Test : A segment started inside a deferred call is a child of its segment.
+   */
+  nr_txn_defer_segment(txn, &frames[2]);
+  async = nr_segment_start(txn, NULL, "async");
+  tlib_pass_if_ptr_equal("The deferred call is a child of the inner segment",
+                         inner, async->parent->parent);
+  tlib_pass_if_int_equal("The async context is the current one",
+                         async->async_context, txn->current_async_context);
+
+  /*
+   * Test : Creating the segments does not change the current async context,
+   *        starting a call on the main context does.
+   */
+  nr_txn_defer_segment(txn, &frames[3]);
+  tlib_pass_if_int_equal("The main context is the current one", 0,
+                         txn->current_async_context);
+  txn->current_async_context = async->async_context;
+  nr_txn_start_deferred_segments(txn);
+  tlib_pass_if_int_equal("The async context is kept", async->async_context,
+                         txn->current_async_context);
+
+  /*
+   * Test : More calls than the initial capacity.
+   */
+  for (i = 0; i < NR_STACK_DEFAULT_CAPACITY + 1; i++) {
+    nr_txn_defer_segment(txn, &frames[i]);
+  }
+  tlib_pass_if_not_null(
+      "The last call is found",
+      nr_txn_get_deferred_segment(txn, &frames[NR_STACK_DEFAULT_CAPACITY]));
+
+  /*
+   * Test : Calls that are still running when the transaction ends are ended
+   *        with it.
+   */
+  nr_txn_finalize_parent_stacks(txn);
+  tlib_pass_if_size_t_equal("No call is deferred any more", 0,
+                            txn->deferred_segments_used);
+  tlib_pass_if_true("The outer segment has ended", 0 != outer->stop_time,
+                    "stop_time=" NR_TIME_FMT, outer->stop_time);
+
+  /*
+   * Test : Destroying a transaction with deferred calls. Don't leak.
+   */
+  nr_txn_defer_segment(txn, &frames[0]);
+  nr_txn_destroy(&txn);
+}
+
 static void test_set_open_segments_stop_time(void) {
   nrapp_t app;
   nrtxnopt_t opts;
@@ -10019,6 +10133,7 @@ void test_main(void* p NRUNUSED) {
   test_get_current_trace_id();
   test_get_current_span_id();
   test_finalize_parent_stacks();
+  test_deferred_segments();
   test_set_open_segments_stop_time();
   test_max_segments_no_limit();
   test_max_segments_count_tree();

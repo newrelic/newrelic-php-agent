@@ -1278,6 +1278,7 @@ void nr_txn_destroy_fields(nrtxn_t* txn) {
   nr_php_packages_destroy(&txn->php_packages);
   nr_php_packages_destroy(&txn->php_package_major_version_metrics_suggestions);
   nr_stack_destroy_fields(&txn->default_parent_stack);
+  nr_free(txn->deferred_segments);
   nr_slab_destroy(&txn->segment_slab);
   nr_minmax_heap_set_destructor(txn->segment_heap, NULL, NULL);
   nr_minmax_heap_destroy(&txn->segment_heap);
@@ -3220,6 +3221,8 @@ void nr_txn_finalize_parent_stacks(nrtxn_t* txn) {
     return;
   }
 
+  nr_txn_start_deferred_segments(txn);
+
   nr_hashmap_apply(txn->parent_stacks, nr_txn_end_segments_in_stack_wrapper,
                    txn);
   nr_txn_end_segments_in_stack(&txn->default_parent_stack, txn);
@@ -3279,6 +3282,8 @@ void nr_txn_set_open_segments_stop_time(nrtxn_t* txn, nrtime_t stop_time) {
   if (NULL == txn) {
     return;
   }
+
+  nr_txn_start_deferred_segments(txn);
 
   params.txn = txn;
   params.stop_time = stop_time;
@@ -3364,7 +3369,79 @@ nr_segment_t* nr_txn_get_current_segment_with_idx(nrtxn_t* txn,
     return txn->force_current_segment;
   }
 
+  nr_txn_start_deferred_segments(txn);
+
   return nr_stack_get_top(&txn->default_parent_stack);
+}
+
+/*
+ * Purpose : Record that a call has started on the main context, without
+ *           creating a segment for it. See nr_txn_defer_segment() in nr_txn.h.
+ *
+ * Params  : 1. The transaction, which must be recording.
+ *           2. A pointer that identifies the call until it ends.
+ */
+void nr_txn_defer_segment(nrtxn_t* txn, const void* frame) {
+  if (nrunlikely(NULL == txn)) {
+    return;
+  }
+
+  if (nrunlikely(txn->deferred_segments_used
+                 == txn->deferred_segments_capacity)) {
+    txn->deferred_segments_capacity = txn->deferred_segments_capacity
+                                          ? txn->deferred_segments_capacity * 2
+                                          : NR_STACK_DEFAULT_CAPACITY;
+    txn->deferred_segments = (nr_deferred_segment_t*)nr_reallocarray(
+        txn->deferred_segments, txn->deferred_segments_capacity,
+        sizeof(nr_deferred_segment_t));
+  }
+
+  txn->deferred_segments[txn->deferred_segments_used].frame = frame;
+  txn->deferred_segments[txn->deferred_segments_used].start_time
+      = nr_txn_now_rel(txn);
+  txn->deferred_segments_used += 1;
+
+  /* As nr_txn_set_current_segment() does for a segment on the main context. */
+  txn->current_async_context = 0;
+}
+
+/*
+ * Purpose : Create the segments of all deferred calls, outermost first. See
+ *           nr_txn_start_deferred_segments() in nr_txn.h.
+ *
+ * Params  : 1. The transaction.
+ */
+void nr_txn_start_deferred_segments(nrtxn_t* txn) {
+  size_t i;
+  size_t used;
+  int async_context;
+
+  if (nrlikely(NULL == txn || 0 == txn->deferred_segments_used)) {
+    return;
+  }
+
+  /*
+   * Starting a segment reads and changes the segment stack, which leads back
+   * here, so there must be nothing left to start by then.
+   */
+  used = txn->deferred_segments_used;
+  txn->deferred_segments_used = 0;
+
+  /*
+   * The transaction may have moved on to an async context since the calls
+   * started.
+   */
+  async_context = txn->current_async_context;
+
+  for (i = 0; i < used; i++) {
+    nr_segment_t* segment = nr_segment_start_with_idx(txn, NULL, 0);
+
+    if (nrlikely(NULL != segment)) {
+      segment->start_time = txn->deferred_segments[i].start_time;
+    }
+  }
+
+  txn->current_async_context = async_context;
 }
 
 /*
@@ -3408,6 +3485,8 @@ void nr_txn_set_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
     return;
   }
 
+  nr_txn_start_deferred_segments(txn);
+
   if (segment->async_context) {
     stack = nr_txn_get_context_stack(txn, segment->async_context);
 
@@ -3440,6 +3519,8 @@ void nr_txn_retire_current_segment(nrtxn_t* txn, nr_segment_t* segment) {
   if (nrunlikely(NULL == txn || NULL == segment)) {
     return;
   }
+
+  nr_txn_start_deferred_segments(txn);
 
   if (segment->async_context) {
     nr_stack_remove_topmost(

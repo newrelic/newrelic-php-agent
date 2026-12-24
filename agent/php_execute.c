@@ -1945,9 +1945,23 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   }
   wraprec = nr_php_get_wraprec(execute_data->func);
 
-  /* Only used for the next statement: the original function can end the
+  /* Only used until the segment is started: the original function can end the
    * transaction. */
   txn = NRPRG(txn);
+
+  /*
+   * Without a wraprec, a segment is of use only if something looks at it while
+   * the function runs, or if the function turns out to be slow enough to be
+   * reported. For most calls neither is the case, so leave it to the
+   * transaction to create the segment when it is needed. Fibers have segment
+   * stacks of their own and always start the segment here.
+   */
+  if (NULL == wraprec && NULL != txn && 0 == txn->current_php_context_idx
+      && NULL == NRPRG_SHARED(fiber_parent_segment)) {
+    nr_txn_defer_segment(txn, execute_data);
+    return;
+  }
+
   segment = nr_segment_start_with_idx(
       txn, NRPRG_SHARED(fiber_parent_segment),
       (NULL != txn) ? txn->current_php_context_idx : 0);
@@ -2008,6 +2022,49 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   }
 }
 
+/*
+ * Purpose : End a function whose segment has not been created, if the segment
+ *           would be discarded anyway.
+ *
+ * Params  : 1. The transaction.
+ *           2. The execute data and the return value of the function.
+ *
+ * Returns : true if there is nothing left to do for the function; false if it
+ *           has a segment, or needs one.
+ */
+static inline bool nr_php_drop_deferred_segment(nrtxn_t* txn,
+                                                NR_EXECUTE_PROTO) {
+  const nr_deferred_segment_t* deferred
+      = nr_txn_get_deferred_segment(txn, execute_data);
+
+  if (NULL == deferred) {
+    return false;
+  }
+
+  /*
+   * Having no return value could indicate an uncaught exception, which is
+   * recorded on the segment.
+   */
+  if (NULL == nr_php_get_return_value(NR_EXECUTE_ORIG_ARGS)) {
+    return false;
+  }
+
+  /*
+   * Nothing has looked at the segment, so it has no ID, attributes, metrics or
+   * error. What remains to be checked of the conditions to keep a segment (see
+   * nr_php_execute_segment_end) is the duration, and only if functions without
+   * custom instrumentation are to be reported at all.
+   */
+  if (NRINI(tt_detail) && NR_OP_ARRAY->function_name
+      && nr_time_duration(deferred->start_time, nr_txn_now_rel(txn))
+             >= NR_PHP_PROCESS_GLOBALS(expensive_min)) {
+    return false;
+  }
+
+  nr_txn_drop_deferred_segment(txn);
+  return true;
+}
+
 static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
   int zcaught = 0;
   nr_segment_t* segment = NULL;
@@ -2019,6 +2076,11 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
   if (NULL == NRPRG(txn)) {
     return;
   }
+
+  if (nr_php_drop_deferred_segment(NRPRG(txn), NR_EXECUTE_ORIG_ARGS)) {
+    return;
+  }
+
   txn_start_time = nr_txn_start_time(NRPRG(txn));
 
   /*

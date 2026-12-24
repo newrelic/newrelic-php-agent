@@ -341,6 +341,11 @@ PHP_FUNCTION(newrelic_get_trace_json) {
   txn->options.tt_threshold = 0;
 
   /*
+   * User functions that are still running may not have a segment yet.
+   */
+  nr_txn_start_deferred_segments(txn);
+
+  /*
    * We can't generate a trace if there are active segments,
    * as their stop times will be 0 and therefore before the start time, which
    * fails the sanity check in trace assembly. We'll iterate over the tree, set
