@@ -115,7 +115,7 @@ static void test_rule_parsing(void) {
    *
    * These are the default url_rules as sent by the collector.
    *
-   * One escape '\' is needed to create the string in the test source and a 
+   * One escape '\' is needed to create the string in the test source and a
    * second '\' is needed for the JSON parsing.  Hence the \\\\1.
    */
   ur = build_rules(
@@ -538,14 +538,12 @@ static void test_create_from_obj_bad_params(void) {
 }
 
 static void test_replace_string(void) {
-  int study = 1;
   char dest[64];
   nr_status_t st;
 
   const char* pattern = "^.*(abc).*(stu)";
   nr_regex_t* regex = nr_regex_create(
-      pattern, NR_REGEX_CASELESS | NR_REGEX_DOLLAR_ENDONLY | NR_REGEX_DOTALL,
-      study);
+      pattern, NR_REGEX_CASELESS | NR_REGEX_DOLLAR_ENDONLY | NR_REGEX_DOTALL);
 
   const char* subject;
   int slen;

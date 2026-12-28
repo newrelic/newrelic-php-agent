@@ -26,7 +26,7 @@ char* nr_serialize_get_class_name(const char* data, int data_len) {
 
   regex = nr_regex_create(
       "O:\\d+:\"([a-zA-Z_\\x7f-\\xff][a-zA-Z0-9_\\x7f-\\xff\\\\]*)\":",
-      NR_REGEX_ANCHORED, 0);
+      NR_REGEX_ANCHORED);
   if (NULL == regex) {
     return NULL;
   }

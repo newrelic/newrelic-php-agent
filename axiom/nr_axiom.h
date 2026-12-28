@@ -17,6 +17,8 @@
 #define _GNU_SOURCE
 #endif
 
+#include "util_glibc_compat.h"
+
 #if !defined(__USE_UNIX98)
 #define __USE_UNIX98
 #endif

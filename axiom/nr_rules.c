@@ -73,7 +73,7 @@ nr_status_t nr_rules_add(nrrules_t* rules,
     return NR_FAILURE;
   }
 
-  regex = nr_regex_create(match, nr_rules_regex_options, 1);
+  regex = nr_regex_create(match, nr_rules_regex_options);
   if (NULL == regex) {
     /*
      * nr_regex_create will also have logged the error message in this case.
