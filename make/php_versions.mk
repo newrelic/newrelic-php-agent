@@ -6,7 +6,7 @@
 # Canonical list of supported PHP versions (ascending order).
 # This is the single source of truth — update this when adding
 # or removing PHP version support.
-PHP_VERSIONS := 7.4 8.0 8.1 8.2 8.3 8.3-zts 8.4 8.4-zts 8.5 8.5-zts
+PHP_VERSIONS := 7.4 8.0 8.1 8.2 8.3 8.3-zts 8.4 8.4-zts 8.5 8.5-zts 8.6 8.6-nts
 
 # PHP versions supported on arm64 (8.0+)
 PHP_VERSIONS_ARM64 := $(filter 8.%, $(PHP_VERSIONS))
