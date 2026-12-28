@@ -7,7 +7,7 @@
 /*DESCRIPTION
 An application suspends a fiber inside an unrecorded function that a traced
 function called. While the fiber is suspended, the main context calls another
-traced function. With user functions disabled, the function the main context
+traced function. With newrelic.transaction_tracer.detail set to 0, the function the main context
 calls is a child of the root, and the function the fiber calls after it is
 resumed is a child of the traced function the fiber suspended in.
 */
@@ -21,7 +21,7 @@ if (version_compare(PHP_VERSION, "8.1", "<")) {
 
 /*INI
 newrelic.distributed_tracing_enabled = 1
-newrelic.instrumentation.user_functions_enabled = false
+newrelic.transaction_tracer.detail = 0
 newrelic.special.expensive_node_min = 50us
 newrelic.fibers.disabled = false
 */

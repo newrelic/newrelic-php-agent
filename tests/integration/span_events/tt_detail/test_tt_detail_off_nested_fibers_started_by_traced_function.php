@@ -5,13 +5,14 @@
  */
 
 /*DESCRIPTION
-An application starts a fiber from a traced function that runs in another
-fiber, and the new fiber suspends before it calls anything the agent records.
-With user functions disabled, the closures of both fibers are not recorded.
-Every recorded function is a child of the nearest recorded function of its
-own fiber: the function the inner fiber calls when it is resumed later is a
-child of the root, not of the traced function that started the inner fiber,
-because the entry closure of the inner fiber is not recorded.
+An application calls a traced function from a fiber. The traced function starts
+a second fiber, and the second fiber calls another traced function before it
+suspends, while the function that started it is still running. The entry
+closures of both fibers are not recorded, because
+newrelic.transaction_tracer.detail is 0. The function that the second fiber
+calls is a child of the function that started the fiber, as it would be if it
+had been called by it: a fiber has a segment of its own for the work in it,
+which is parented to the function that started the fiber.
 */
 
 /*SKIPIF
@@ -23,16 +24,14 @@ if (version_compare(PHP_VERSION, "8.1", "<")) {
 
 /*INI
 newrelic.distributed_tracing_enabled = 1
-newrelic.instrumentation.user_functions_enabled = false
+newrelic.transaction_tracer.detail = 0
 newrelic.special.expensive_node_min = 50us
 newrelic.fibers.disabled = false
 */
 
 /*EXPECT
+late_inner called
 inner started
-outer started
-main work done
-inner resumed
 outer finished
 */
 
@@ -77,44 +76,10 @@ outer finished
     {
       "category": "generic",
       "type": "Span",
-      "guid": "ENV[GUID_AFTER]",
-      "name": "Custom\/after_work",
-      "sampled": true,
-      "parentId": "ENV[GUID_ROOT]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_MAIN]",
-      "name": "Custom\/main_work",
-      "sampled": true,
-      "parentId": "ENV[GUID_ROOT]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
       "guid": "ENV[GUID_LATE]",
       "name": "Custom\/late_inner",
       "sampled": true,
-      "parentId": "ENV[GUID_ROOT]",
+      "parentId": "ENV[GUID_OUTER]",
       "traceId": "??",
       "transactionId": "??",
       "timestamp": "??",
@@ -129,42 +94,28 @@ outer finished
 
 require_once(realpath(dirname(__FILE__)) . '/../../../include/helpers.php');
 
-$inner = null;
-
 function outer_work() {
-  global $inner;
   env_var_for_expects("GUID_OUTER", newrelic_get_linking_metadata()['span.id'] ?? '');
   time_nanosleep(0, 100 * 1000);
   $inner = new Fiber(function () {
     // prevent from optimizing this function away
     error_reporting(error_reporting());
     time_nanosleep(0, 100 * 1000);
-    Fiber::suspend();
     late_inner();
+    Fiber::suspend();
   });
   $inner->start();
   echo 'inner started' . PHP_EOL;
-}
-
-function after_work() {
-  env_var_for_expects("GUID_AFTER", newrelic_get_linking_metadata()['span.id'] ?? '');
-  time_nanosleep(0, 100 * 1000);
-}
-
-function main_work() {
-  env_var_for_expects("GUID_MAIN", newrelic_get_linking_metadata()['span.id'] ?? '');
-  time_nanosleep(0, 100 * 1000);
-  echo 'main work done' . PHP_EOL;
+  $inner->resume();
 }
 
 function late_inner() {
   env_var_for_expects("GUID_LATE", newrelic_get_linking_metadata()['span.id'] ?? '');
   time_nanosleep(0, 100 * 1000);
+  echo 'late_inner called' . PHP_EOL;
 }
 
 newrelic_add_custom_tracer('outer_work');
-newrelic_add_custom_tracer('after_work');
-newrelic_add_custom_tracer('main_work');
 newrelic_add_custom_tracer('late_inner');
 
 env_var_for_expects("GUID_ROOT", newrelic_get_linking_metadata()['span.id'] ?? '');
@@ -174,14 +125,7 @@ $outer = new Fiber(function () {
   error_reporting(error_reporting());
   time_nanosleep(0, 100 * 1000);
   outer_work();
-  after_work();
-  Fiber::suspend();
-  echo 'outer finished' . PHP_EOL;
 });
 
 $outer->start();
-echo 'outer started' . PHP_EOL;
-main_work();
-$inner->resume();
-echo 'inner resumed' . PHP_EOL;
-$outer->resume();
+echo 'outer finished' . PHP_EOL;

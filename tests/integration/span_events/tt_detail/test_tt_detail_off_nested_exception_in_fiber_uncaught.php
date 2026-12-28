@@ -5,24 +5,25 @@
  */
 
 /*DESCRIPTION
-An application calls a chain of functions in which an unrecorded function
-throws an exception that nothing catches, and a traced function sits between
-the thrower and the top. With user functions disabled, the traced function span
-and the root span carry the error, the unrecorded functions do not appear as
-spans, and the agent reports one error for the transaction.
+An application runs a traced function in a fiber, and an unrecorded function
+that it calls throws an exception that nothing catches. With newrelic.transaction_tracer.detail
+set to 0, the traced function span and the root span carry the error, the
+unrecorded function does not appear as a span, and the agent reports one error
+for the transaction.
 */
 
 /*SKIPIF
 <?php
-if (version_compare(PHP_VERSION, "8.0", "<")) {
-  die("skip: the setting applies to the observer hooks, PHP 8.0+ required\n");
+if (version_compare(PHP_VERSION, "8.1", "<")) {
+  die("skip: PHP 8.1+ required for fibers\n");
 }
 */
 
 /*INI
 newrelic.distributed_tracing_enabled = 1
-newrelic.instrumentation.user_functions_enabled = false
+newrelic.transaction_tracer.detail = 0
 newrelic.special.expensive_node_min = 50us
+newrelic.fibers.disabled = false
 log_errors=0
 display_errors=1
 */
@@ -58,8 +59,8 @@ display_errors=1
     {
       "category": "generic",
       "type": "Span",
-      "guid": "ENV[GUID_MIDDLE]",
-      "name": "Custom\/middle",
+      "guid": "ENV[GUID_FIBER_FN]",
+      "name": "Custom\/fiber_fn",
       "sampled": true,
       "parentId": "ENV[GUID_ROOT]",
       "traceId": "??",
@@ -136,20 +137,15 @@ function thrower() {
   throw new Exception('deep');
 }
 
-function below_middle() {
+function fiber_fn() {
+  env_var_for_expects("GUID_FIBER_FN", newrelic_get_linking_metadata()['span.id'] ?? '');
+  Fiber::suspend();
   thrower();
 }
 
-function middle() {
-  env_var_for_expects("GUID_MIDDLE", newrelic_get_linking_metadata()['span.id'] ?? '');
-  below_middle();
-}
-
-function above_middle() {
-  middle();
-}
-
-newrelic_add_custom_tracer('middle');
+newrelic_add_custom_tracer('fiber_fn');
 env_var_for_expects("GUID_ROOT", newrelic_get_linking_metadata()['span.id'] ?? '');
-above_middle();
+$fiber = new Fiber('fiber_fn');
+$fiber->start();
+$fiber->resume();
 echo 'Should not see this.' . PHP_EOL;

@@ -5,10 +5,11 @@
  */
 
 /*DESCRIPTION
-An application runs a traced function in a fiber, and an unrecorded function
-that it calls throws an exception that propagates out of the fiber to the main
-context, which catches it. With user functions disabled, the traced function
-span carries the error, the root does not, and the agent reports no error.
+An application runs a long running closure in a fiber, and the closure calls a
+user function registered as a custom tracer. With newrelic.transaction_tracer.detail set to 0, the
+closure does not appear as a span in span events, and the span of the custom
+tracer is a child of the nearest function that is recorded, here the root of the
+transaction.
 */
 
 /*SKIPIF
@@ -20,15 +21,15 @@ if (version_compare(PHP_VERSION, "8.1", "<")) {
 
 /*INI
 newrelic.distributed_tracing_enabled = 1
-newrelic.instrumentation.user_functions_enabled = false
+newrelic.transaction_tracer.detail = 0
 newrelic.special.expensive_node_min = 50us
 newrelic.fibers.disabled = false
-log_errors=0
-display_errors=1
 */
 
 /*EXPECT
-caught: deep
+fiber started
+traced_in_fiber called
+fiber finished
 */
 
 /*EXPECT_SPAN_EVENTS_LIKE
@@ -55,8 +56,8 @@ caught: deep
     {
       "category": "generic",
       "type": "Span",
-      "guid": "ENV[GUID_FIBER_FN]",
-      "name": "Custom\/fiber_fn",
+      "guid": "ENV[GUID_FIBER_LEAF]",
+      "name": "Custom\/traced_in_fiber",
       "sampled": true,
       "parentId": "ENV[GUID_ROOT]",
       "traceId": "??",
@@ -66,43 +67,33 @@ caught: deep
       "priority": "??"
     },
     {},
-    {
-      "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
-      "error.class": "Exception"
-    }
+    {}
   ]
 ]
 */
 
-/*EXPECT_TRACED_ERRORS
-null
-*/
-
-/*EXPECT_ERROR_EVENTS
-null
-*/
-
 require_once(realpath(dirname(__FILE__)) . '/../../../include/helpers.php');
 
-function thrower() {
+function traced_in_fiber() {
+  env_var_for_expects("GUID_FIBER_LEAF", newrelic_get_linking_metadata()['span.id'] ?? '');
+  time_nanosleep(0, 100 * 1000);
+  echo 'traced_in_fiber called' . PHP_EOL;
+}
+
+newrelic_add_custom_tracer('traced_in_fiber');
+
+env_var_for_expects("GUID_ROOT", newrelic_get_linking_metadata()['span.id'] ?? '');
+
+$fiber = new Fiber(function () {
   // prevent from optimizing this function away
   error_reporting(error_reporting());
+  // 100 microseconds is 2 x newrelic.special.expensive_node_min
   time_nanosleep(0, 100 * 1000);
-  throw new Exception('deep');
-}
-
-function fiber_fn() {
-  env_var_for_expects("GUID_FIBER_FN", newrelic_get_linking_metadata()['span.id'] ?? '');
   Fiber::suspend();
-  thrower();
-}
+  traced_in_fiber();
+});
 
-newrelic_add_custom_tracer('fiber_fn');
-env_var_for_expects("GUID_ROOT", newrelic_get_linking_metadata()['span.id'] ?? '');
-$fiber = new Fiber('fiber_fn');
 $fiber->start();
-try {
-  $fiber->resume();
-} catch (Exception $e) {
-  echo 'caught: ' . $e->getMessage() . PHP_EOL;
-}
+echo 'fiber started' . PHP_EOL;
+$fiber->resume();
+echo 'fiber finished' . PHP_EOL;

@@ -7,7 +7,7 @@
 /*DESCRIPTION
 An application calls a function that registers itself as a custom tracer while
 it runs, from a traced function that calls another traced function afterwards.
-With user functions disabled, the first call of the function gets no span and
+With newrelic.transaction_tracer.detail set to 0, the first call of the function gets no span and
 does not end the segment of its caller, so the traced function called after it
 is still a child of the caller. The second call of the function gets a span.
 */
@@ -21,7 +21,7 @@ if (version_compare(PHP_VERSION, "8.0", "<")) {
 
 /*INI
 newrelic.distributed_tracing_enabled = 1
-newrelic.instrumentation.user_functions_enabled = false
+newrelic.transaction_tracer.detail = 0
 newrelic.special.expensive_node_min = 50us
 */
 

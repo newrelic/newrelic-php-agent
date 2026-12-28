@@ -7,7 +7,7 @@
 /*DESCRIPTION
 An application starts three fibers in one order and resumes them in the
 reverse order. Each fiber runs a traced function that calls an unrecorded
-helper, which calls another traced function. With user functions disabled, the
+helper, which calls another traced function. With newrelic.transaction_tracer.detail set to 0, the
 inner traced function of each fiber is a child of the traced function of the
 same fiber, and the traced function of each fiber is a child of the root, in
 whatever order the fibers run.
@@ -22,7 +22,7 @@ if (version_compare(PHP_VERSION, "8.1", "<")) {
 
 /*INI
 newrelic.distributed_tracing_enabled = 1
-newrelic.instrumentation.user_functions_enabled = false
+newrelic.transaction_tracer.detail = 0
 newrelic.special.expensive_node_min = 50us
 newrelic.fibers.disabled = false
 */

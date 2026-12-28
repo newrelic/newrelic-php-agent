@@ -243,6 +243,42 @@ static void nr_fiber_init_observe(zend_fiber_context* zfc) {
   }
 }
 
+/*
+ * Purpose: End the segment of a fiber, if one was started for it and the
+ *          transaction it belongs to is still the current one.
+ *
+ * Params:  1. The context of the fiber.
+ *          2. The context globals of the fiber.
+ *
+ * Notes:   Clears the segment in the globals, so it is ended once.
+ */
+static void nr_fiber_end_root_segment(zend_fiber_context* zfc,
+                                      ctx_globals_t* ctx) {
+  nrtxn_t* txn = NRPRG(txn);
+  nr_segment_t* root = NULL;
+  zend_fiber* zfc_fiber = NULL;
+  zend_function* func = NULL;
+
+  if (NULL == ctx || NULL == ctx->context_root) {
+    return;
+  }
+
+  root = ctx->context_root;
+  ctx->context_root = NULL;
+
+  if (NULL == txn || ctx->context_root_txn != txn
+      || ctx->context_root_txn_start != nr_txn_start_time(txn)) {
+    return;
+  }
+
+  zfc_fiber = zend_fiber_from_context(zfc);
+  if (NULL != zfc_fiber) {
+    func = zfc_fiber->fci_cache.function_handler;
+  }
+
+  nr_php_fiber_root_segment_end(root, func);
+}
+
 static void nr_fiber_destroy_observe(zend_fiber_context* zfc) {
   char zfc_key[32];
 
@@ -266,6 +302,22 @@ static void nr_fiber_destroy_observe(zend_fiber_context* zfc) {
     // clear the current fiber global ptr if it is the context to be
     // destroyed
     NRPRG(fiber_globals) = NULL;
+  }
+
+  /*
+   * End the segment of a fiber that never switched out as dead, for example
+   * one that is destroyed while it is suspended.
+   * nr_fiber_switch_global_context only looks up the globals here.
+   */
+  {
+    fiber_globals_t* fiber_globals_of_zfc = NULL;
+
+    if (NR_SUCCESS
+            == nr_fiber_switch_global_context(NRPRG(fiber_globals_map),
+                                              &fiber_globals_of_zfc, zfc_key)
+        && NULL != fiber_globals_of_zfc) {
+      nr_fiber_end_root_segment(zfc, fiber_globals_of_zfc->ctx_globals);
+    }
   }
 
   // Remove the entry in the fiber global hashmap for this fiber
@@ -526,6 +578,12 @@ static void nr_fiber_switch_observe(zend_fiber_context* from,
 
   nr_fiber_handle_fiber_suspend(from);
 
+  /* A fiber that has finished ends its segment. */
+  if (ZEND_FIBER_STATUS_DEAD == from->status && from->kind == zend_ce_fiber
+      && NULL != NRPRG(fiber_globals)) {
+    nr_fiber_end_root_segment(from, NRPRG(fiber_globals)->ctx_globals);
+  }
+
   /* Set the proper context for the fiber context we are switching into. */
 
   nr_fiber_set_contexts(to);
@@ -538,6 +596,31 @@ static void nr_fiber_switch_observe(zend_fiber_context* from,
     nr_fiber_handle_suspend_time();
   }
 
+  /*
+   * With transaction_tracer.detail = 0 the entry function of a fiber gets no
+   * segment, as no function without a wraprec does. Start a segment for the
+   * fiber itself, so that the work in it nests below the function that
+   * started the fiber, as if it had been called, and so that the fiber always
+   * has a segment in its context. It takes the parent set above, which is
+   * used up here. It is ended when the fiber finishes and, like the segment of
+   * any function at detail 0, is discarded unless it has an ID or attributes.
+   * It is not needed when the function the fiber runs has a wraprec: that
+   * function gets a segment, and the parent.
+   */
+  bool fiber_segment_wanted = false;
+
+  if (ZEND_FIBER_STATUS_INIT == to->status && to->kind == zend_ce_fiber
+      && NULL != NRPRG(txn) && 1 == nr_php_recording()
+      && 0 == NRINI(tt_detail)) {
+    zend_fiber* to_fiber = zend_fiber_from_context(to);
+    zend_function* to_function
+        = (NULL != to_fiber) ? to_fiber->fci_cache.function_handler : NULL;
+
+    fiber_segment_wanted
+        = (NULL != to_function && ZEND_USER_FUNCTION == to_function->type
+           && NULL == nr_php_get_wraprec(to_function));
+  }
+
   if (NR_FAILURE
       == nr_fiber_switch_global_context(NRPRG(fiber_globals_map),
                                         &NRPRG(fiber_globals),
@@ -547,6 +630,19 @@ static void nr_fiber_switch_observe(zend_fiber_context* from,
                 "transaction and must therefore end the transaction.",
                 NRPRG_SHARED(current_php_context));
     nr_php_txn_end(0, 0 TSRMLS_CC);
+  }
+
+  if (fiber_segment_wanted && NULL != NRPRG(fiber_globals)) {
+    nrtxn_t* txn = NRPRG(txn);
+    nr_segment_t* fiber_segment = nr_segment_start_with_idx(
+        txn, NRPRG_SHARED(fiber_parent_segment), txn->current_php_context_idx);
+
+    NRPRG_SHARED(fiber_parent_segment) = NULL;
+    if (NULL != fiber_segment) {
+      NRPRG_CTX(context_root) = fiber_segment;
+      NRPRG_CTX(context_root_txn) = txn;
+      NRPRG_CTX(context_root_txn_start) = nr_txn_start_time(txn);
+    }
   }
 }
 

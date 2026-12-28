@@ -8,13 +8,12 @@
 The span ID in the traceparent header added by
 newrelic_insert_distributed_trace_headers() must belong to a span that is
 reported, otherwise the downstream transaction cannot attach to the trace.
-With newrelic.transaction_tracer.detail = 0 the agent drops the segments of
-user functions it has no reason to keep. The segment whose ID went into the
-header must not be one of them. The Datastore segment recorded afterwards in
-the same function is a child of that segment, so its span's parent ID has to
-equal the span ID from the header. That holds on every PHP version: the parent
-is the kept function segment with the Observer API, and the root segment
-without it.
+With newrelic.transaction_tracer.detail = 0 the agent starts no segment for a
+user function it has no reason to record, so the ID belongs to the closest
+segment of a function that is recorded. The Datastore segment recorded
+afterwards in the same function is a child of that segment, so its span's
+parent ID has to equal the span ID from the header. That holds on every PHP
+version: the parent is the root segment.
 */
 
 /*INI

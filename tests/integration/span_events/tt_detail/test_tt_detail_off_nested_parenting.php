@@ -5,11 +5,11 @@
  */
 
 /*DESCRIPTION
-An application catches an exception in an unrecorded function, wraps it in a
-new exception and throws that, and a traced function further up catches the
-new exception. With user functions disabled, the unrecorded functions do not
-appear as spans, the traced function that catches the exception carries no
-error, and the agent reports no error.
+An application calls a long running user function that has no specific
+instrumentation, and that function calls a user function registered as a
+custom tracer. With newrelic.transaction_tracer.detail set to 0, the first function does not appear
+as a span in span events, and the span of the custom tracer is a child of the
+nearest function that is recorded, here the root of the transaction.
 */
 
 /*SKIPIF
@@ -21,14 +21,12 @@ if (version_compare(PHP_VERSION, "8.0", "<")) {
 
 /*INI
 newrelic.distributed_tracing_enabled = 1
-newrelic.instrumentation.user_functions_enabled = false
+newrelic.transaction_tracer.detail = 0
 newrelic.special.expensive_node_min = 50us
-log_errors=0
-display_errors=1
 */
 
 /*EXPECT
-caught: wrapped: deep
+traced_leaf called
 */
 
 /*EXPECT_SPAN_EVENTS_LIKE
@@ -55,8 +53,8 @@ caught: wrapped: deep
     {
       "category": "generic",
       "type": "Span",
-      "guid": "ENV[GUID_CATCHER]",
-      "name": "Custom\/catcher",
+      "guid": "ENV[GUID_LEAF]",
+      "name": "Custom\/traced_leaf",
       "sampled": true,
       "parentId": "ENV[GUID_ROOT]",
       "traceId": "??",
@@ -71,40 +69,24 @@ caught: wrapped: deep
 ]
 */
 
-/*EXPECT_TRACED_ERRORS
-null
-*/
-
-/*EXPECT_ERROR_EVENTS
-null
-*/
-
 require_once(realpath(dirname(__FILE__)) . '/../../../include/helpers.php');
 
-function thrower() {
+function traced_leaf() {
+  env_var_for_expects("GUID_LEAF", newrelic_get_linking_metadata()['span.id'] ?? '');
+  time_nanosleep(0, 100 * 1000);
+  echo 'traced_leaf called' . PHP_EOL;
+}
+
+function untraced_middle() {
   // prevent from optimizing this function away
   error_reporting(error_reporting());
+  // 100 microseconds is 2 x newrelic.special.expensive_node_min
   time_nanosleep(0, 100 * 1000);
-  throw new Exception('deep');
+  traced_leaf();
 }
 
-function wrapper() {
-  try {
-    thrower();
-  } catch (Exception $e) {
-    throw new RuntimeException('wrapped: ' . $e->getMessage(), 0, $e);
-  }
-}
+newrelic_add_custom_tracer('traced_leaf');
 
-function catcher() {
-  env_var_for_expects("GUID_CATCHER", newrelic_get_linking_metadata()['span.id'] ?? '');
-  try {
-    wrapper();
-  } catch (RuntimeException $e) {
-    echo 'caught: ' . $e->getMessage() . PHP_EOL;
-  }
-}
-
-newrelic_add_custom_tracer('catcher');
 env_var_for_expects("GUID_ROOT", newrelic_get_linking_metadata()['span.id'] ?? '');
-catcher();
+
+untraced_middle();

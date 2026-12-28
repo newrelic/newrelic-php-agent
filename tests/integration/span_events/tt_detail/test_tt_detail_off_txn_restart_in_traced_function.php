@@ -5,10 +5,12 @@
  */
 
 /*DESCRIPTION
-An application calls a long running user function and a user function that is
-listed in newrelic.transaction_tracer.custom, with
-newrelic.transaction_tracer.detail set to 0 and user functions disabled. Only
-the listed function appears as a span in span events.
+An application calls a user function that is registered as a custom tracer.
+The function ends the transaction and starts a new one, then calls a long
+running user function and returns. With newrelic.transaction_tracer.detail set to 0, the end of the
+call finds a segment that is not the one that its beginning started. The agent
+SHALL NOT break: the new transaction is reported and does not contain the
+long running function.
 */
 
 /*SKIPIF
@@ -20,14 +22,12 @@ if (version_compare(PHP_VERSION, "8.0", "<")) {
 
 /*INI
 newrelic.transaction_tracer.detail = 0
-newrelic.instrumentation.user_functions_enabled = false
 newrelic.special.expensive_node_min = 50us
-newrelic.transaction_tracer.custom = "traced_function"
 */
 
 /*EXPECT
+transaction restarted
 long_function called
-traced_function called
 No alarms and no surprises.
 */
 
@@ -36,7 +36,7 @@ No alarms and no surprises.
   "?? agent run id",
   {
     "reservoir_size": 10000,
-    "events_seen": 2
+    "events_seen": 3
   },
   [
     [
@@ -64,12 +64,30 @@ No alarms and no surprises.
         "guid": "??",
         "traceId": "??",
         "transactionId": "??",
-        "name": "Custom\/traced_function",
+        "name": "<unknown>",
         "timestamp": "??",
         "duration": "??",
         "priority": "??",
         "sampled": true,
         "parentId": "??"
+      },
+      {},
+      {}
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "??",
+        "traceId": "??",
+        "transactionId": "??",
+        "name": "OtherTransaction/php__FILE__",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??",
+        "sampled": true,
+        "nr.entryPoint": true,
+        "transaction.name": "OtherTransaction/php__FILE__"
       },
       {},
       {}
@@ -89,14 +107,14 @@ function long_function()
 
 function traced_function()
 {
-  // prevent from optimizing this function away
-  error_reporting(error_reporting());
-  // force non-zero duration for the segment not to be dropped.
-  time_nanosleep(0, 50000);
-  echo 'traced_function called' . PHP_EOL;
+  newrelic_end_transaction();
+  newrelic_start_transaction(ini_get("newrelic.appname"));
+  echo 'transaction restarted' . PHP_EOL;
+  long_function();
 }
 
-long_function();
+newrelic_add_custom_tracer('traced_function');
+
 traced_function();
 
 echo 'No alarms and no surprises.' . PHP_EOL;

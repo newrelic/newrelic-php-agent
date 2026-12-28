@@ -1734,6 +1734,29 @@ end:
     && !defined OVERWRITE_ZEND_EXECUTE_DATA /* PHP8+ and OAPI */
 
 #if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO
+void nr_php_fiber_root_segment_end(nr_segment_t* segment, zend_function* func) {
+  nr_php_execute_metadata_t metadata = {0};
+
+  if (NULL == segment) {
+    return;
+  }
+
+  /* As for any function at transaction_tracer.detail = 0. */
+  if (NULL == segment->id && NULL == segment->attributes) {
+    nr_segment_discard(&segment);
+    return;
+  }
+
+  if (NULL == func || ZEND_USER_FUNCTION != func->type) {
+    nr_segment_end(&segment);
+    return;
+  }
+
+  nr_php_execute_metadata_init(&metadata, &func->op_array);
+  nr_php_execute_segment_end(segment, &metadata, false TSRMLS_CC);
+  nr_php_execute_metadata_release(&metadata);
+}
+
 void nr_fiber_show_fiber(zend_fiber_context* zfc, const char* fiber_action) {
   if (nrlikely(0 == NR_PHP_PROCESS_GLOBALS(special_flags).show_fibers)) {
     return;
@@ -1922,8 +1945,10 @@ static void nr_php_observer_attempt_call_cufa_handler(NR_EXECUTE_PROTO) {
  *
  * Returns : Void.
  *
- * Notes   : With newrelic.instrumentation.user_functions_enabled off, no
- *           segment is started for a function without a wraprec.
+ * Notes   : With newrelic.transaction_tracer.detail = 0, no segment is
+ *           started for a function without a wraprec. As with PHP 7, a span
+ *           ID or custom span attributes that such a function would have used
+ *           belong to the nearest recorded function that called it.
  */
 static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   nr_segment_t* segment = NULL;
@@ -1963,14 +1988,14 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   wraprec = nr_php_get_wraprec(execute_data->func);
 
   /*
-   * With user functions disabled, a function without a wraprec gets no
-   * segment. Drop the parent set for a fiber started inside another fiber;
-   * otherwise the next segment in any context takes it. As for any function
-   * that is not recorded, the work it calls is parented to the nearest
-   * recorded function on its own call stack, here the root of the fiber's
-   * context.
+   * With transaction_tracer.detail = 0, a function without a wraprec gets no
+   * segment, as with PHP 7. The segment of a fiber's entry function is not
+   * needed for the link to the function that started the fiber: a fiber gets a
+   * segment of its own (see nr_fiber_switch_observe), which consumes
+   * fiber_parent_segment. Clear what is left, so that the next segment in any
+   * context does not take it.
    */
-  if (NULL == wraprec && !NRINI(user_functions_enabled)) {
+  if (NULL == wraprec && 0 == NRINI(tt_detail)) {
     NRPRG_SHARED(fiber_parent_segment) = NULL;
     return;
   }
@@ -2146,16 +2171,19 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
     if (nrunlikely(zcaught)) {
       zend_bailout();
     }
-  } else if ((!NRINI(tt_detail) || !(NR_OP_ARRAY->function_name))
-             && NULL == segment->id && NULL == segment->attributes) {
+  } else if (!(NR_OP_ARRAY->function_name) && NULL == segment->id
+             && NULL == segment->attributes) {
     /*
-     * If there is no custom instrumentation and tt detail is not more than 0,
-     * do not record the segment, unless it must be reported. A segment that
-     * has an ID already handed out cannot be discarded: the ID may be in an
+     * If there is no custom instrumentation and the function has no name, do
+     * not record the segment, unless it must be reported. A segment that has
+     * an ID already handed out cannot be discarded: the ID may be in an
      * outgoing distributed tracing header, a log line, an error event or the
      * linking metadata, and would point to a span that is never reported.
      * A segment with attributes cannot be discarded either: the attributes
      * (e.g. custom span parameters) are only reported with the span.
+     *
+     * With transaction_tracer.detail = 0 no segment of a function without a
+     * wraprec gets here: nr_php_instrument_func_begin does not start one.
      */
     nr_segment_discard(&segment);
     return;
@@ -2225,16 +2253,15 @@ void nr_php_observer_fcall_begin(zend_execute_data* execute_data) {
 
 /*
  * Purpose : Tell whether the begin hook started no segment for a call, when
- *           user functions are disabled.
+ *           transaction_tracer.detail is 0.
  *
  * Params  : 1. The call being ended.
  *
  * Returns : True when no segment was started for the call, so the current
  *           segment belongs to a caller and must not be ended.
  *
- * Notes   : The caller checks the setting. With user functions enabled, a
- *           function without a wraprec has a segment, so call this only with
- *           them disabled.
+ * Notes   : The caller checks the setting. With detail above 0, a function
+ *           without a wraprec has a segment, so call this only with detail 0.
  */
 static inline bool nr_php_observer_call_has_no_segment(
     zend_execute_data* execute_data) {
@@ -2270,9 +2297,9 @@ static inline bool nr_php_observer_call_has_no_segment(
  *
  * Returns : Void.
  *
- * Notes   : With newrelic.instrumentation.user_functions_enabled off, a
- *           call for which begin started no segment must not end one, since
- *           the current segment is its caller's.
+ * Notes   : With newrelic.transaction_tracer.detail = 0, a call for which
+ *           begin started no segment must not end one, since the current
+ *           segment is its caller's.
  */
 void nr_php_observer_fcall_end(zend_execute_data* execute_data,
                                zval* func_return_value) {
@@ -2292,7 +2319,7 @@ void nr_php_observer_fcall_end(zend_execute_data* execute_data,
   }
 
   if (nrlikely(1 == nr_php_recording())) {
-    if (NRINI(user_functions_enabled)
+    if (0 != NRINI(tt_detail)
         || !nr_php_observer_call_has_no_segment(execute_data)) {
       nr_php_instrument_func_end(NR_EXECUTE_ORIG_ARGS);
     }

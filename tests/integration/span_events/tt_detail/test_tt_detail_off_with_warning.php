@@ -6,20 +6,11 @@
 
 /*DESCRIPTION
 When transaction tracer details are disabled, test that a call to a function
-that is not custom wrapped and records a PHP warning appears as a span in span
-events, with the error attributes on it. Recording the error gives the
-function's segment the span ID that goes into the error event, so the segment
-must not be dropped for being a user function the agent has no other reason
-to keep.
-This is the PHP 8.x variant, where the function has a span of its own. The
-variant for PHP 7.x is test_tt_detail_off_with_warning.php7.php.
-*/
-
-/*SKIPIF
-<?php
-if (version_compare(PHP_VERSION, "8.0", "<")) {
-  die("skip: test for oapi agent only\n");
-}
+that is not custom wrapped and records a PHP warning does not appear as a span
+in span events, and that the error attributes are on the root span instead. The
+function has no segment of its own, so the error, and the span ID that goes
+into the error event, belong to the closest segment of a function that is
+recorded, here the root segment.
 */
 
 /*INI
@@ -41,7 +32,7 @@ display_errors=1
   "?? agent run id",
   {
     "reservoir_size": 10000,
-    "events_seen": 2
+    "events_seen": 1
   },
   [
     [
@@ -58,23 +49,6 @@ display_errors=1
         "sampled": true,
         "nr.entryPoint": true,
         "transaction.name": "OtherTransaction/php__FILE__"
-      },
-      {},
-      {}
-    ],
-    [
-      {
-        "category": "generic",
-        "type": "Span",
-        "guid": "??",
-        "traceId": "??",
-        "transactionId": "??",
-        "name": "Custom\/custom_function_not_exceeding_tt_detail_threshold_but_warning",
-        "timestamp": "??",
-        "duration": "??",
-        "priority": "??",
-        "sampled": true,
-        "parentId": "??"
       },
       {},
       {

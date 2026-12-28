@@ -326,8 +326,6 @@ typedef struct _ini_t {
       tt_enabled;  // newrelic.transaction_tracer.enabled - paired with RPM
   nrinibool_t ep_enabled;  // newrelic.transaction_tracer.explain_enabled
   nriniuint_t tt_detail;   // newrelic.transaction_tracer.detail
-  /* newrelic.instrumentation.user_functions_enabled */
-  nrinibool_t user_functions_enabled;
   nriniuint_t
       tt_max_segments_web;  // newrelic.transaction_tracer.max_segments_web
   nriniuint_t
@@ -638,7 +636,16 @@ typedef struct _ctx_globals_t {
    */
   nr_php_objtable_t* predis_command_starts;
 
-  nr_segment_t* context_root;  // Pointer to the root segment of a fiber
+  /*
+   * The segment of a fiber, started when the fiber starts and ended when it
+   * finishes, with the transaction (and its start time) it belongs to, which
+   * must still be the current one when the segment is ended. Used with
+   * transaction_tracer.detail = 0, where the entry function of a fiber gets no
+   * segment of its own. See nr_fiber_switch_observe.
+   */
+  nr_segment_t* context_root;
+  nrtxn_t* context_root_txn;
+  nrtime_t context_root_txn_start;
 
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO
   /* Without OAPI, we are able to utilize the call stack to keep track

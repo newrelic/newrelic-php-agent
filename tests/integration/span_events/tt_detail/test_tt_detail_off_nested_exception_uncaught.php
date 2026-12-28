@@ -5,11 +5,11 @@
  */
 
 /*DESCRIPTION
-An application calls an unrecorded function that catches an exception thrown
-by an unrecorded function two levels below a traced function. The exception
-passes through the traced function. With user functions disabled, the traced
-function span carries the error, the root does not, and the agent reports no
-error because the exception does not reach the top of the transaction.
+An application calls a chain of functions in which an unrecorded function
+throws an exception that nothing catches, and a traced function sits between
+the thrower and the top. With newrelic.transaction_tracer.detail set to 0, the traced function span
+and the root span carry the error, the unrecorded functions do not appear as
+spans, and the agent reports one error for the transaction.
 */
 
 /*SKIPIF
@@ -21,14 +21,14 @@ if (version_compare(PHP_VERSION, "8.0", "<")) {
 
 /*INI
 newrelic.distributed_tracing_enabled = 1
-newrelic.instrumentation.user_functions_enabled = false
+newrelic.transaction_tracer.detail = 0
 newrelic.special.expensive_node_min = 50us
 log_errors=0
 display_errors=1
 */
 
-/*EXPECT
-caught: deep
+/*EXPECT_REGEX
+^\s*Fatal error: Uncaught Exception: deep
 */
 
 /*EXPECT_SPAN_EVENTS_LIKE
@@ -49,7 +49,10 @@ caught: deep
       "priority": "??"
     },
     {},
-    {}
+    {
+      "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
+      "error.class": "Exception"
+    }
   ],
   [
     {
@@ -75,11 +78,53 @@ caught: deep
 */
 
 /*EXPECT_TRACED_ERRORS
-null
+[
+  "?? agent run id",
+  [
+    [
+      "?? when",
+      "OtherTransaction/php__FILE__",
+      "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
+      "Exception",
+      {
+        "stack_trace": "??",
+        "agentAttributes": "??",
+        "intrinsics": "??"
+      },
+      "?? transaction ID"
+    ]
+  ]
+]
 */
 
 /*EXPECT_ERROR_EVENTS
-null
+[
+  "?? agent run id",
+  {
+    "reservoir_size": "??",
+    "events_seen": 1
+  },
+  [
+    [
+      {
+        "type": "TransactionError",
+        "timestamp": "??",
+        "error.class": "Exception",
+        "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
+        "transactionName": "OtherTransaction\/php__FILE__",
+        "duration": "??",
+        "nr.transactionGuid": "??",
+        "guid": "??",
+        "sampled": true,
+        "priority": "??",
+        "traceId": "??",
+        "spanId": "??"
+      },
+      {},
+      {}
+    ]
+  ]
+]
 */
 
 require_once(realpath(dirname(__FILE__)) . '/../../../include/helpers.php');
@@ -100,16 +145,11 @@ function middle() {
   below_middle();
 }
 
-function outer_catcher() {
-  // prevent from optimizing this function away
-  error_reporting(error_reporting());
-  try {
-    middle();
-  } catch (Exception $e) {
-    echo 'caught: ' . $e->getMessage() . PHP_EOL;
-  }
+function above_middle() {
+  middle();
 }
 
 newrelic_add_custom_tracer('middle');
 env_var_for_expects("GUID_ROOT", newrelic_get_linking_metadata()['span.id'] ?? '');
-outer_catcher();
+above_middle();
+echo 'Should not see this.' . PHP_EOL;

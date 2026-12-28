@@ -9,7 +9,7 @@ An application iterates over two generators that each take a long time to
 produce a value. One generator is registered as a custom tracer with
 newrelic_add_custom_tracer(), the other has no specific instrumentation. A
 generator begins and ends once for every resume, and the last resume ends the
-generator. With user functions disabled, the registered generator appears in
+generator. With newrelic.transaction_tracer.detail set to 0, the registered generator appears in
 span events and the other one does not, and every resume of a generator ends
 the segment that it began, or none.
 */
@@ -22,7 +22,7 @@ if (version_compare(PHP_VERSION, "8.0", "<")) {
 */
 
 /*INI
-newrelic.instrumentation.user_functions_enabled = false
+newrelic.transaction_tracer.detail = 0
 newrelic.special.expensive_node_min = 50us
 */
 

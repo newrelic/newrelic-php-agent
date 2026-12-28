@@ -5,10 +5,11 @@
  */
 
 /*DESCRIPTION
-An application calls a traced function that calls three nested unrecorded
-functions, and the innermost one throws an exception that the traced function
-catches. With user functions disabled, only the root and the traced function
-are recorded, neither carries an error, and the agent reports no error.
+An application catches an exception in an unrecorded function, wraps it in a
+new exception and throws that, and a traced function further up catches the
+new exception. With newrelic.transaction_tracer.detail set to 0, the unrecorded functions do not
+appear as spans, the traced function that catches the exception carries no
+error, and the agent reports no error.
 */
 
 /*SKIPIF
@@ -20,14 +21,14 @@ if (version_compare(PHP_VERSION, "8.0", "<")) {
 
 /*INI
 newrelic.distributed_tracing_enabled = 1
-newrelic.instrumentation.user_functions_enabled = false
+newrelic.transaction_tracer.detail = 0
 newrelic.special.expensive_node_min = 50us
 log_errors=0
 display_errors=1
 */
 
 /*EXPECT
-caught: deep
+caught: wrapped: deep
 */
 
 /*EXPECT_SPAN_EVENTS_LIKE
@@ -80,26 +81,26 @@ null
 
 require_once(realpath(dirname(__FILE__)) . '/../../../include/helpers.php');
 
-function level3() {
+function thrower() {
   // prevent from optimizing this function away
   error_reporting(error_reporting());
   time_nanosleep(0, 100 * 1000);
   throw new Exception('deep');
 }
 
-function level2() {
-  level3();
-}
-
-function level1() {
-  level2();
+function wrapper() {
+  try {
+    thrower();
+  } catch (Exception $e) {
+    throw new RuntimeException('wrapped: ' . $e->getMessage(), 0, $e);
+  }
 }
 
 function catcher() {
   env_var_for_expects("GUID_CATCHER", newrelic_get_linking_metadata()['span.id'] ?? '');
   try {
-    level1();
-  } catch (Exception $e) {
+    wrapper();
+  } catch (RuntimeException $e) {
     echo 'caught: ' . $e->getMessage() . PHP_EOL;
   }
 }
