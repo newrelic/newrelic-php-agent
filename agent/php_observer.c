@@ -244,8 +244,8 @@ static void nr_fiber_init_observe(zend_fiber_context* zfc) {
 }
 
 /*
- * Purpose: End the segment of a fiber, if one was started for it and the
- *          transaction it belongs to is still the current one.
+ * Purpose: End the segment of a fiber that has finished, if one was started
+ *          for it and the transaction it belongs to is still the current one.
  *
  * Params:  1. The context of the fiber.
  *          2. The context globals of the fiber.
@@ -279,9 +279,8 @@ static void nr_fiber_end_segment(zend_fiber_context* zfc, ctx_globals_t* ctx) {
 }
 
 /*
- * Purpose: Observer for the destruction of a fiber: ends the segment of the
- *          fiber if it is still open and removes the context globals of the
- *          fiber.
+ * Purpose: Observer for the destruction of a fiber: removes the context
+ *          globals of the fiber.
  *
  * Params:  1. The context of the fiber.
  *
@@ -313,20 +312,11 @@ static void nr_fiber_destroy_observe(zend_fiber_context* zfc) {
   }
 
   /*
-   * End the segment of a fiber that never switched out as dead, for example
-   * one that is destroyed while it is suspended.
-   * nr_fiber_switch_global_context only looks up the globals here.
+   * The segment of the fiber is not ended here. PHP unwinds a fiber that is
+   * destroyed while it is suspended (a switch into the fiber, then a switch
+   * out of it as dead) before it calls this, so the segment has been ended by
+   * nr_fiber_switch_observe.
    */
-  {
-    fiber_globals_t* fiber_globals_of_zfc = NULL;
-
-    if (NR_SUCCESS
-            == nr_fiber_switch_global_context(NRPRG(fiber_globals_map),
-                                              &fiber_globals_of_zfc, zfc_key)
-        && NULL != fiber_globals_of_zfc) {
-      nr_fiber_end_segment(zfc, fiber_globals_of_zfc->ctx_globals);
-    }
-  }
 
   // Remove the entry in the fiber global hashmap for this fiber
   if (NR_FAILURE

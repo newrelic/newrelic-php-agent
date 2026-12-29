@@ -602,6 +602,54 @@ static void test_fiber_segment_transaction_restarted(void) {
   tlib_php_request_end();
   tlib_php_engine_destroy();
 }
+
+/*
+ * A fiber that is suspended inside a recorded function and never resumed is
+ * unwound when it is destroyed: the function ends, and so does the segment of
+ * the fiber, which has no ID or attributes and is discarded, so that the
+ * segment of the function is a child of the root. No segment stays open.
+ * Freed memory that this test guards against is only detected under valgrind.
+ */
+static void test_fiber_segment_never_resumed(void) {
+  nr_segment_t* root;
+  nr_segment_t* child;
+  nrtime_t expensive_min;
+
+  tlib_php_engine_create(OBSERVER_TEST_INI "newrelic.fibers.disabled=false");
+  tlib_php_request_start();
+  /* expensive_min is 0, so every call of a function with a wraprec is kept. */
+  expensive_min = NR_PHP_PROCESS_GLOBALS(expensive_min);
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = 0;
+  NRINI(tt_detail) = 0;
+  root = NRPRG(txn)->segment_root;
+
+  tlib_php_request_eval("function fiber_suspends() { Fiber::suspend(); }");
+  nr_php_wrap_user_function(NR_PSTR("fiber_suspends"), test_fiber_wrapper);
+
+  tlib_php_request_eval(
+      "$fiber = new Fiber(function () { fiber_suspends(); });"
+      "$fiber->start();"
+      "$fiber = null;");
+
+  tlib_pass_if_size_t_equal("the root has one child", 1,
+                            nr_segment_children_size(&root->children));
+  child = nr_segment_children_get(&root->children, 0);
+  tlib_pass_if_not_null("the function has a segment", child);
+  if (NULL != child) {
+    tlib_pass_if_ptr_equal("the function is a child of the root", root,
+                           child->parent);
+    tlib_pass_if_not_null("the child is the segment of the function",
+                          child->wraprec);
+  }
+  tlib_pass_if_ptr_equal(
+      "no segment is left open", root,
+      nr_php_txn_get_current_segment_php_context(NRPRG(txn)));
+
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = expensive_min;
+  NRINI(tt_detail) = 1;
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
 #endif /* PHP 8.1+ */
 
 void test_main(void* p NRUNUSED) {
@@ -620,5 +668,6 @@ void test_main(void* p NRUNUSED) {
 #if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP8.1+ */
   test_fiber_segment_parenting();
   test_fiber_segment_transaction_restarted();
+  test_fiber_segment_never_resumed();
 #endif
 }
