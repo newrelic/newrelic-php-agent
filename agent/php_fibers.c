@@ -68,8 +68,9 @@ static void nr_ctx_global_deep_copy(ctx_globals_t* dest, ctx_globals_t* src) {
   COPY_BASIC(predis_command_starts);
 
   dest->context_root = NULL;
-  dest->context_root_txn = NULL;
-  dest->context_root_txn_start = 0;
+  dest->fiber_segment = NULL;
+  dest->fiber_segment_txn = NULL;
+  dest->fiber_segment_txn_start = 0;
 
   COPY_STACK(drupal_invoke_all_hooks, copy_elem_zval);
   COPY_STACK(drupal_invoke_all_states, copy_elem_ident);

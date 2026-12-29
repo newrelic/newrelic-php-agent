@@ -7,8 +7,9 @@
 /*DESCRIPTION
 An application calls a traced function that calls three nested unrecorded
 functions, and the innermost one throws an exception that the traced function
-catches. With newrelic.transaction_tracer.detail set to 0, only the root and the traced function
-are recorded, neither carries an error, and the agent reports no error.
+catches. With newrelic.transaction_tracer.detail set to 0, only the root and the
+traced function are recorded, neither carries an error, and the agent reports no
+error.
 */
 
 /*SKIPIF

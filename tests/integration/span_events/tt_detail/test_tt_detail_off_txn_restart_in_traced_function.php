@@ -5,12 +5,12 @@
  */
 
 /*DESCRIPTION
-An application calls a user function that is registered as a custom tracer.
-The function ends the transaction and starts a new one, then calls a long
-running user function and returns. With newrelic.transaction_tracer.detail set to 0, the end of the
-call finds a segment that is not the one that its beginning started. The agent
-SHALL NOT break: the new transaction is reported and does not contain the
-long running function.
+An application calls a user function that is registered as a custom tracer. The
+function ends the transaction and starts a new one, then calls a long running
+user function and returns. With newrelic.transaction_tracer.detail set to 0, the
+end of the call finds a segment that is not the one that its beginning started.
+The agent SHALL NOT break: the new transaction is reported and does not contain
+the long running function.
 */
 
 /*SKIPIF

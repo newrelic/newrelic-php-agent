@@ -252,22 +252,21 @@ static void nr_fiber_init_observe(zend_fiber_context* zfc) {
  *
  * Notes:   Clears the segment in the globals, so it is ended once.
  */
-static void nr_fiber_end_root_segment(zend_fiber_context* zfc,
-                                      ctx_globals_t* ctx) {
+static void nr_fiber_end_segment(zend_fiber_context* zfc, ctx_globals_t* ctx) {
   nrtxn_t* txn = NRPRG(txn);
-  nr_segment_t* root = NULL;
+  nr_segment_t* segment = NULL;
   zend_fiber* zfc_fiber = NULL;
   zend_function* func = NULL;
 
-  if (NULL == ctx || NULL == ctx->context_root) {
+  if (NULL == ctx || NULL == ctx->fiber_segment) {
     return;
   }
 
-  root = ctx->context_root;
-  ctx->context_root = NULL;
+  segment = ctx->fiber_segment;
+  ctx->fiber_segment = NULL;
 
-  if (NULL == txn || ctx->context_root_txn != txn
-      || ctx->context_root_txn_start != nr_txn_start_time(txn)) {
+  if (NULL == txn || ctx->fiber_segment_txn != txn
+      || ctx->fiber_segment_txn_start != nr_txn_start_time(txn)) {
     return;
   }
 
@@ -276,9 +275,18 @@ static void nr_fiber_end_root_segment(zend_fiber_context* zfc,
     func = zfc_fiber->fci_cache.function_handler;
   }
 
-  nr_php_fiber_root_segment_end(root, func);
+  nr_php_fiber_segment_end(segment, func);
 }
 
+/*
+ * Purpose: Observer for the destruction of a fiber: ends the segment of the
+ *          fiber if it is still open and removes the context globals of the
+ *          fiber.
+ *
+ * Params:  1. The context of the fiber.
+ *
+ * Returns: Void.
+ */
 static void nr_fiber_destroy_observe(zend_fiber_context* zfc) {
   char zfc_key[32];
 
@@ -316,7 +324,7 @@ static void nr_fiber_destroy_observe(zend_fiber_context* zfc) {
             == nr_fiber_switch_global_context(NRPRG(fiber_globals_map),
                                               &fiber_globals_of_zfc, zfc_key)
         && NULL != fiber_globals_of_zfc) {
-      nr_fiber_end_root_segment(zfc, fiber_globals_of_zfc->ctx_globals);
+      nr_fiber_end_segment(zfc, fiber_globals_of_zfc->ctx_globals);
     }
   }
 
@@ -581,7 +589,7 @@ static void nr_fiber_switch_observe(zend_fiber_context* from,
   /* A fiber that has finished ends its segment. */
   if (ZEND_FIBER_STATUS_DEAD == from->status && from->kind == zend_ce_fiber
       && NULL != NRPRG(fiber_globals)) {
-    nr_fiber_end_root_segment(from, NRPRG(fiber_globals)->ctx_globals);
+    nr_fiber_end_segment(from, NRPRG(fiber_globals)->ctx_globals);
   }
 
   /* Set the proper context for the fiber context we are switching into. */
@@ -634,14 +642,14 @@ static void nr_fiber_switch_observe(zend_fiber_context* from,
 
   if (fiber_segment_wanted && NULL != NRPRG(fiber_globals)) {
     nrtxn_t* txn = NRPRG(txn);
-    nr_segment_t* fiber_segment = nr_segment_start_with_idx(
+    nr_segment_t* segment = nr_segment_start_with_idx(
         txn, NRPRG_SHARED(fiber_parent_segment), txn->current_php_context_idx);
 
     NRPRG_SHARED(fiber_parent_segment) = NULL;
-    if (NULL != fiber_segment) {
-      NRPRG_CTX(context_root) = fiber_segment;
-      NRPRG_CTX(context_root_txn) = txn;
-      NRPRG_CTX(context_root_txn_start) = nr_txn_start_time(txn);
+    if (NULL != segment) {
+      NRPRG_CTX(fiber_segment) = segment;
+      NRPRG_CTX(fiber_segment_txn) = txn;
+      NRPRG_CTX(fiber_segment_txn_start) = nr_txn_start_time(txn);
     }
   }
 }

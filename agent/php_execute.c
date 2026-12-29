@@ -1427,7 +1427,7 @@ static void nr_php_execute_enabled(NR_EXECUTE_PROTO TSRMLS_DC) {
       segment = NULL;
     }
 
-    nr_php_execute_segment_end(segment, &metadata, false TSRMLS_CC);
+    nr_php_execute_segment_end(segment, &metadata, false);
     nr_php_execute_metadata_release(&metadata);
 
     if (nrunlikely(zcaught)) {
@@ -1734,7 +1734,7 @@ end:
     && !defined OVERWRITE_ZEND_EXECUTE_DATA /* PHP8+ and OAPI */
 
 #if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO
-void nr_php_fiber_root_segment_end(nr_segment_t* segment, zend_function* func) {
+void nr_php_fiber_segment_end(nr_segment_t* segment, zend_function* func) {
   nr_php_execute_metadata_t metadata = {0};
 
   if (NULL == segment) {
@@ -1753,7 +1753,7 @@ void nr_php_fiber_root_segment_end(nr_segment_t* segment, zend_function* func) {
   }
 
   nr_php_execute_metadata_init(&metadata, &func->op_array);
-  nr_php_execute_segment_end(segment, &metadata, false TSRMLS_CC);
+  nr_php_execute_segment_end(segment, &metadata, false);
   nr_php_execute_metadata_release(&metadata);
 }
 

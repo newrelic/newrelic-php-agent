@@ -9,11 +9,12 @@ A traced function that runs in a fiber starts a second fiber, which suspends
 before it calls anything the agent records. The traced function ends, and many
 longer traced functions follow, so that with a low segment limit the segment of
 the first one is dropped: it is the shortest by far, also when the test runs
-slowly. Then the second fiber is resumed and calls a traced function. With newrelic.transaction_tracer.detail set to 0 the fiber has a
-segment of its own, which was a child of the dropped segment and is a child of
-its parent now, so the traced function that the fiber calls is a child of the
-parent of the dropped segment, here the root, and nothing refers to the dropped
-segment.
+slowly. Then the second fiber is resumed and calls a traced function. With
+newrelic.transaction_tracer.detail set to 0 the fiber has a segment of its own.
+When the segment of the traced function that started the fiber is dropped, the
+segment of the fiber becomes a child of its parent, so the traced function that
+the fiber calls is a child of the parent of the dropped segment, here the root,
+and nothing refers to the dropped segment.
 */
 
 /*SKIPIF

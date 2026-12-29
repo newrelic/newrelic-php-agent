@@ -13,6 +13,7 @@ tlib_parallel_info_t parallel_info
 #include "php_call.h"
 #include "php_execute.h"
 #include "php_globals.h"
+#include "php_txn.h"
 #include "php_user_instrument_wraprec_hashmap.h"
 #include "php_wrapper.h"
 #include "nr_php_packages.h"
@@ -498,6 +499,111 @@ static void test_override_invalid_wraprec_uses_defaults(void) {
 }
 #endif
 
+#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP8.1+ */
+NR_PHP_WRAPPER(test_fiber_wrapper) {
+  NR_UNUSED_SPECIALFN;
+  (void)wraprec;
+}
+NR_PHP_WRAPPER_END
+
+/*
+ * Ends the transaction and starts another one.
+ */
+NR_PHP_WRAPPER(test_fiber_restart_txn) {
+  NR_UNUSED_SPECIALFN;
+  (void)wraprec;
+
+  nr_php_txn_end(1, 0);
+  nr_php_txn_begin(NULL, NULL);
+}
+NR_PHP_WRAPPER_END
+
+/*
+ * With transaction_tracer.detail = 0 the entry function of a fiber gets no
+ * segment, but the fiber does: the functions recorded in it are its children,
+ * and it is a child of the function that started the fiber. The segment of a
+ * fiber without an ID or attributes is discarded when the fiber ends, so a
+ * function recorded in a fiber that a recorded function started in another
+ * fiber is a child of that function, as it would be if it had been called by
+ * it. Without the segment of the fiber it would be a child of the root.
+ */
+static void test_fiber_segment_parenting(void) {
+  nr_segment_t* root;
+  nr_segment_t* outer;
+  nr_segment_t* inner;
+  nrtime_t expensive_min;
+
+  tlib_php_engine_create(OBSERVER_TEST_INI "newrelic.fibers.disabled=false");
+  tlib_php_request_start();
+  /* expensive_min is 0, so every call of a function with a wraprec is kept. */
+  expensive_min = NR_PHP_PROCESS_GLOBALS(expensive_min);
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = 0;
+  NRINI(tt_detail) = 0;
+  root = NRPRG(txn)->segment_root;
+
+  tlib_php_request_eval("function fiber_inner() { return 1; }");
+  tlib_php_request_eval(
+      "function fiber_outer() {"
+      "  $fiber = new Fiber(function () { fiber_inner(); });"
+      "  $fiber->start();"
+      "}");
+  nr_php_wrap_user_function(NR_PSTR("fiber_inner"), test_fiber_wrapper);
+  nr_php_wrap_user_function(NR_PSTR("fiber_outer"), test_fiber_wrapper);
+
+  tlib_php_request_eval(
+      "$fiber = new Fiber(function () { fiber_outer(); });"
+      "$fiber->start();");
+
+  tlib_pass_if_size_t_equal("the root has one child", 1,
+                            nr_segment_children_size(&root->children));
+  outer = nr_segment_children_get(&root->children, 0);
+  tlib_pass_if_not_null("the outer function has a segment", outer);
+  if (NULL != outer) {
+    tlib_pass_if_size_t_equal("the outer function has one child", 1,
+                              nr_segment_children_size(&outer->children));
+    inner = nr_segment_children_get(&outer->children, 0);
+    tlib_pass_if_not_null("the inner function has a segment", inner);
+    if (NULL != inner) {
+      tlib_pass_if_ptr_equal("the inner function is a child of the outer one",
+                             outer, inner->parent);
+    }
+  }
+
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = expensive_min;
+  NRINI(tt_detail) = 1;
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+
+/*
+ * The segment of a fiber belongs to the transaction that was current when the
+ * fiber started. When the transaction ends while the fiber runs, the segment
+ * is gone with it and must not be ended when the fiber finishes. The use of
+ * freed memory that this guards against is only detected under valgrind.
+ */
+static void test_fiber_segment_transaction_restarted(void) {
+  tlib_php_engine_create(OBSERVER_TEST_INI "newrelic.fibers.disabled=false");
+  tlib_php_request_start();
+  NRINI(tt_detail) = 0;
+
+  tlib_php_request_eval("function fiber_restart() { return 1; }");
+  nr_php_wrap_user_function(NR_PSTR("fiber_restart"), test_fiber_restart_txn);
+
+  tlib_php_request_eval(
+      "$fiber = new Fiber(function () { fiber_restart(); });"
+      "$fiber->start();");
+
+  tlib_pass_if_not_null("the new transaction exists", NRPRG(txn));
+  tlib_pass_if_size_t_equal(
+      "the new transaction has no segment of the fiber", 0,
+      nr_segment_children_size(&NRPRG(txn)->segment_root->children));
+
+  NRINI(tt_detail) = 1;
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+#endif /* PHP 8.1+ */
+
 void test_main(void* p NRUNUSED) {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP8.0+ */
   test_register_handlers_globally_disabled();
@@ -510,5 +616,9 @@ void test_main(void* p NRUNUSED) {
   test_override_end_only_uses_defaults();
   test_override_after_first_call_has_no_effect();
   test_override_invalid_wraprec_uses_defaults();
+#endif
+#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP8.1+ */
+  test_fiber_segment_parenting();
+  test_fiber_segment_transaction_restarted();
 #endif
 }

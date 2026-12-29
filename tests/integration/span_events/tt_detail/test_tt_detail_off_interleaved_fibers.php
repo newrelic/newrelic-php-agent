@@ -5,10 +5,10 @@
  */
 
 /*DESCRIPTION
-An application starts three fibers in one order and resumes them in the
-reverse order. Each fiber runs a traced function that calls an unrecorded
-helper, which calls another traced function. With newrelic.transaction_tracer.detail set to 0, the
-inner traced function of each fiber is a child of the traced function of the
+An application starts three fibers in one order and resumes them in the reverse
+order. Each fiber runs a traced function that calls an unrecorded helper, which
+calls another traced function. With newrelic.transaction_tracer.detail set to 0,
+the inner traced function of each fiber is a child of the traced function of the
 same fiber, and the traced function of each fiber is a child of the root, in
 whatever order the fibers run.
 */

@@ -7,9 +7,10 @@
 /*DESCRIPTION
 An application calls a function that registers itself as a custom tracer while
 it runs, from a traced function that calls another traced function afterwards.
-With newrelic.transaction_tracer.detail set to 0, the first call of the function gets no span and
-does not end the segment of its caller, so the traced function called after it
-is still a child of the caller. The second call of the function gets a span.
+With newrelic.transaction_tracer.detail set to 0, the first call of the function
+gets no span and does not end the segment of its caller, so the traced function
+called after it is still a child of the caller. The second call of the function
+gets a span.
 */
 
 /*SKIPIF

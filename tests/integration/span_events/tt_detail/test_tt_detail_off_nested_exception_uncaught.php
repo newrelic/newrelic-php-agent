@@ -5,11 +5,11 @@
  */
 
 /*DESCRIPTION
-An application calls a chain of functions in which an unrecorded function
-throws an exception that nothing catches, and a traced function sits between
-the thrower and the top. With newrelic.transaction_tracer.detail set to 0, the traced function span
-and the root span carry the error, the unrecorded functions do not appear as
-spans, and the agent reports one error for the transaction.
+An application calls a chain of functions in which an unrecorded function throws
+an exception that nothing catches, and a traced function sits between the
+thrower and the top. With newrelic.transaction_tracer.detail set to 0, the
+traced function span and the root span carry the error, the unrecorded functions
+do not appear as spans, and the agent reports one error for the transaction.
 */
 
 /*SKIPIF

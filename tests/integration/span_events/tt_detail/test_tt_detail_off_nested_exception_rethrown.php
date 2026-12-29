@@ -5,11 +5,11 @@
  */
 
 /*DESCRIPTION
-An application catches an exception in an unrecorded function, wraps it in a
-new exception and throws that, and a traced function further up catches the
-new exception. With newrelic.transaction_tracer.detail set to 0, the unrecorded functions do not
-appear as spans, the traced function that catches the exception carries no
-error, and the agent reports no error.
+An application catches an exception in an unrecorded function, wraps it in a new
+exception and throws that, and a traced function further up catches the new
+exception. With newrelic.transaction_tracer.detail set to 0, the unrecorded
+functions do not appear as spans, the traced function that catches the exception
+carries no error, and the agent reports no error.
 */
 
 /*SKIPIF

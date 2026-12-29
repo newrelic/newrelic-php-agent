@@ -6,10 +6,10 @@
 
 /*DESCRIPTION
 An application runs a long running closure in a fiber, and the closure calls a
-user function registered as a custom tracer. With newrelic.transaction_tracer.detail set to 0, the
-closure does not appear as a span in span events, and the span of the custom
-tracer is a child of the nearest function that is recorded, here the root of the
-transaction.
+user function registered as a custom tracer. With
+newrelic.transaction_tracer.detail set to 0, the closure does not appear as a
+span in span events, and the span of the custom tracer is a child of the nearest
+function that is recorded, here the root of the transaction.
 */
 
 /*SKIPIF

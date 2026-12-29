@@ -6,10 +6,11 @@
 
 /*DESCRIPTION
 An application calls a long running user function that has no specific
-instrumentation, and that function calls a user function registered as a
-custom tracer. With newrelic.transaction_tracer.detail set to 0, the first function does not appear
-as a span in span events, and the span of the custom tracer is a child of the
-nearest function that is recorded, here the root of the transaction.
+instrumentation, and that function calls a user function registered as a custom
+tracer. With newrelic.transaction_tracer.detail set to 0, the first function
+does not appear as a span in span events, and the span of the custom tracer is a
+child of the nearest function that is recorded, here the root of the
+transaction.
 */
 
 /*SKIPIF

@@ -7,8 +7,9 @@
 /*DESCRIPTION
 An application runs a traced function in a fiber, and an unrecorded function
 that it calls throws an exception that propagates out of the fiber to the main
-context, which catches it. With newrelic.transaction_tracer.detail set to 0, the traced function
-span carries the error, the root does not, and the agent reports no error.
+context, which catches it. With newrelic.transaction_tracer.detail set to 0, the
+traced function span carries the error, the root does not, and the agent reports
+no error.
 */
 
 /*SKIPIF

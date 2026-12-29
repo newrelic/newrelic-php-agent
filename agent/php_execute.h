@@ -41,8 +41,8 @@ extern void nr_php_execute_file(const zend_op_array* op_array,
  *          unless it has an ID or attributes. Otherwise it is ended like the
  *          segment of a user function, so it is named after the function.
  */
-extern void nr_php_fiber_root_segment_end(nr_segment_t* segment,
-                                          zend_function* func);
+extern void nr_php_fiber_segment_end(nr_segment_t* segment,
+                                     zend_function* func);
 
 /*
  * Purpose: Log information about the fiber for a given fiber context

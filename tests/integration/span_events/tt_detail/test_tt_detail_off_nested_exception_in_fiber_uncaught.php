@@ -6,10 +6,10 @@
 
 /*DESCRIPTION
 An application runs a traced function in a fiber, and an unrecorded function
-that it calls throws an exception that nothing catches. With newrelic.transaction_tracer.detail
-set to 0, the traced function span and the root span carry the error, the
-unrecorded function does not appear as a span, and the agent reports one error
-for the transaction.
+that it calls throws an exception that nothing catches. With
+newrelic.transaction_tracer.detail set to 0, the traced function span and the
+root span carry the error, the unrecorded function does not appear as a span,
+and the agent reports one error for the transaction.
 */
 
 /*SKIPIF

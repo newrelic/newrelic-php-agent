@@ -5,11 +5,14 @@
  */
 
 /*DESCRIPTION
-The span ID in the traceparent header that the agent adds to a Guzzle 6
-request must belong to a span that is reported, otherwise the downstream
-transaction cannot attach to the trace and is shown with a missing parent. The
-External span of the request is expected to be a child of the span whose ID is
-in the header. With newrelic.transaction_tracer.detail = 0 no segment is started for the closure of the agent's Guzzle middleware that adds the headers, so the span ID in them belongs to the closest segment of a function that is recorded, here the root segment.
+The span ID in the traceparent header that the agent adds to a Guzzle 6 request
+must belong to a span that is reported, otherwise the downstream transaction
+cannot attach to the trace and is shown with a missing parent. The External span
+of the request is expected to be a child of the span whose ID is in the header.
+With newrelic.transaction_tracer.detail = 0 no segment is started for the
+closure of the agent's Guzzle middleware that adds the headers, so the span ID
+in them belongs to the closest segment of a function that is recorded, here the
+root segment.
 */
 
 /*SKIPIF

@@ -5,11 +5,12 @@
  */
 
 /*DESCRIPTION
-An application calls an unrecorded function that catches an exception thrown
-by an unrecorded function two levels below a traced function. The exception
-passes through the traced function. With newrelic.transaction_tracer.detail set to 0, the traced
-function span carries the error, the root does not, and the agent reports no
-error because the exception does not reach the top of the transaction.
+An application calls an unrecorded function that catches an exception thrown by
+an unrecorded function two levels below a traced function. The exception passes
+through the traced function. With newrelic.transaction_tracer.detail set to 0,
+the traced function span carries the error, the root does not, and the agent
+reports no error because the exception does not reach the top of the
+transaction.
 */
 
 /*SKIPIF
