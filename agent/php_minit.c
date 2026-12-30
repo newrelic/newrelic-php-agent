@@ -479,9 +479,20 @@ static void nr_php_populate_frankenphp_process_globals(void) {
 }
 #endif
 
+static void nr_php_populate_fpm_process_globals(void) {
+  /*
+   * php-fpm runs MINIT, and opcache.preload, before it forks any worker, so a
+   * request in a process with this pid is not a worker's.
+   */
+  if (0 == nr_strcmp(sapi_module.name, "fpm-fcgi")) {
+    NR_PHP_PROCESS_GLOBALS(fpm_minit_pid) = nr_getpid();
+  }
+}
+
 static void nr_php_populate_sapi_process_globals(void) {
   nr_php_populate_apache_process_globals();
   nr_php_populate_cli_process_globals();
+  nr_php_populate_fpm_process_globals();
 #ifdef ZTS
   nr_php_populate_frankenphp_process_globals();
 #endif

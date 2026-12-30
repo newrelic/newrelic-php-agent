@@ -170,10 +170,11 @@ extern nr_status_t nr_agent_get_daemon_fd_locked(int* fdp);
  * Returns : NR_SUCCESS if connection to the daemon is established.
  *           NR_FAILURE otherwise.
  *
- * Notes   : After this function is called, this process must call
- *           nr_agent_close_daemon_connection before forking.  This must
- *           be done even if NR_FAILURE is returned, as the connection
- *           may be in progress.
+ * Notes   : A process that forks after calling this function should first
+ *           call nr_agent_close_daemon_connection, even if NR_FAILURE is
+ *           returned, as the connection may be in progress. If it does not,
+ *           each child closes its copy of the connection on its first
+ *           daemon call and connects again: it never uses its parent's.
  */
 extern nr_status_t nr_agent_probe_daemon_connection(void);
 

@@ -74,6 +74,7 @@ typedef struct _nrphpglobals_t {
   char* apache_add;    /* Additional Apache version information */
   int is_apache;       /* 1 if the process is Apache, 0 otherwise */
   int apache_threaded; /* 1 if a threaded MPM is in use, 0 otherwise */
+  int fpm_minit_pid;   /* php-fpm: pid of the process that ran MINIT, else 0 */
 #ifdef ZTS
   int is_frankenphp;   /* 1 if the process is FrankenPHP, 0 otherwise */
   char* frankenphp_version; /* Version of the frankenphp module, read at every

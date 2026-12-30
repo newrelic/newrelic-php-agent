@@ -20,6 +20,7 @@
 #include "php_pdo.h"
 #include "php_pgsql.h"
 #include "util_logging.h"
+#include "util_syscalls.h"
 #include "lib_guzzle4.h"
 
 #ifdef TAGS
@@ -80,6 +81,26 @@ PHP_RSHUTDOWN_FUNCTION(newrelic) {
 }
 
 /*
+ * When the php-fpm master isn't root, opcache.preload runs the preload script
+ * as a request in the master itself (opcache.preload_user applies only to a
+ * root master). The agent opens the daemon connection in that request, after
+ * MINIT closed it, and every worker that the master forks afterwards would
+ * inherit it. The master serves no other request, so close the connection
+ * when the preload request ends.
+ */
+static void nr_php_close_daemon_connection_after_preload(void) {
+  if (0 == NR_PHP_PROCESS_GLOBALS(fpm_minit_pid)
+      || nr_getpid() != NR_PHP_PROCESS_GLOBALS(fpm_minit_pid)) {
+    return;
+  }
+
+  nrl_debug(NRL_DAEMON,
+            "closing the daemon connection after a request in the php-fpm "
+            "master, so that its workers don't inherit it");
+  nr_agent_close_daemon_connection();
+}
+
+/*
  * This function is invoked by the Zend Engine during the post-RSHUTDOWN phase
  * via zend_post_deactivate_modules(). Between the RSHUTDOWN function above and
  * this function, the following things have happened:
@@ -128,6 +149,8 @@ int nr_php_post_deactivate(void) {
   if (nrlikely(0 != NRPRG(txn))) {
     (void)nr_php_txn_end(0, 1 TSRMLS_CC);
   }
+
+  nr_php_close_daemon_connection_after_preload();
 
   nr_php_remove_transient_user_instrumentation();
 
