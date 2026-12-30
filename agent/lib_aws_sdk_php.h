@@ -16,22 +16,72 @@
 #if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP8.1+ */
 /* Service instrumentation only supported above PHP 8.1+*/
 
+/*
+ * An AWS partition: a group of regions with its own ARN prefix and DNS
+ * suffixes, e.g. "aws", "aws-cn" or "aws-us-gov".
+ */
+typedef struct _nr_aws_partition_t {
+  const char* name;              /* the partition field of an ARN */
+  const char* region_prefix;     /* e.g. "us-gov-"; NULL for the default */
+  const char* dns_suffix;        /* e.g. "amazonaws.com" */
+  const char* dual_stack_suffix; /* e.g. "api.aws" */
+} nr_aws_partition_t;
+
+/*
+ * Purpose : Find the partition a region belongs to.
+ *
+ * Params  : 1. region, e.g. "us-gov-west-1"
+ *
+ * Returns : The matching partition. Never NULL: a NULL, empty or unknown
+ *           region maps to the default "aws" partition.
+ */
+extern const nr_aws_partition_t* nr_aws_partition_for_region(
+    const char* region);
+
+/*
+ * Purpose : Find a partition by its name, e.g. "aws-us-gov".
+ *
+ * Params  : 1. name, the partition field of an ARN
+ *
+ * Returns : The partition, or NULL unless the name is exactly one of the
+ *           known partitions.
+ */
+extern const nr_aws_partition_t* nr_aws_partition_by_name(const char* name);
+
+/*
+ * Purpose : Build an ARN. This is the only place an ARN is assembled.
+ *
+ * Params  : 1. partition, or NULL to derive it from the region
+ *           2. service, e.g. "lambda"
+ *           3. region
+ *           4. account_id
+ *           5. resource, e.g. "table/my_table"
+ *
+ * Returns : The ARN, or NULL if the service, region, account or resource is
+ *           empty. The caller must free it.
+ */
+extern char* nr_aws_arn_build(const nr_aws_partition_t* partition,
+                              const char* service,
+                              const char* region,
+                              const char* account_id,
+                              const char* resource);
+
 /* Kinesis Data Streams */
 #define KINESIS_LIBRARY_NAME "Kinesis"
 #define AWS_KINESIS_PLATFORM "aws_kinesis_data_streams"
 #define AWS_SDK_PHP_KINESISCLIENT_STREAMNAME_ARG "StreamName"
 #define AWS_SDK_PHP_KINESISCLIENT_STREAMARN_ARG "StreamARN"
 #define AWS_STREAMARN_STREAM ":stream/"
-#define AWS_STREAMARN_STREAM_LEN sizeof(AWS_STREAMARN_STREAM) - 1
+#define AWS_STREAMARN_STREAM_LEN (sizeof(AWS_STREAMARN_STREAM) - 1)
 
 /* SQS */
 #define SQS_LIBRARY_NAME "SQS"
 #define AWS_SQS_MESSAGING_SERVICE "aws_sqs"
 #define AWS_SDK_PHP_SQSCLIENT_QUEUEURL_ARG "QueueUrl"
 #define AWS_QUEUEURL_PREFIX "https://sqs."
-#define AWS_QUEUEURL_PREFIX_LEN sizeof(AWS_QUEUEURL_PREFIX) - 1
-#define AWS_QUEUEURL_AWS_POSTFIX "amazonaws.com/"
-#define AWS_QUEUEURL_AWS_POSTFIX_LEN sizeof(AWS_QUEUEURL_AWS_POSTFIX) - 1
+#define AWS_QUEUEURL_PREFIX_LEN (sizeof(AWS_QUEUEURL_PREFIX) - 1)
+#define AWS_QUEUEURL_FIPS_PREFIX "https://sqs-fips."
+#define AWS_QUEUEURL_FIPS_PREFIX_LEN (sizeof(AWS_QUEUEURL_FIPS_PREFIX) - 1)
 
 /* DynamoDb */
 #define AWS_SDK_PHP_DYNAMODBCLIENT_DATASTORE_SYSTEM "dynamodb"
