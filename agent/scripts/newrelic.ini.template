@@ -379,10 +379,15 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;          transaction when the daemon hasn't connected to the backend yet, but
 ;          rather grant the daemon time to establish the connection.
 ;
+;          The agent waits only at the first transaction start for an
+;          application in each PHP process, whether or not the application
+;          connects in time.  Later transaction starts make one attempt.
+;
 ;          If setting a timeout, the recommended value is 10s.  It is
 ;          recommended to only set this timeout when instrumenting long-lived
 ;          background tasks, as in case of connection problems the agent will
-;          block for the given timeout at every transaction start.
+;          block for the given timeout at the first transaction start of
+;          every process.
 ;
 ;newrelic.daemon.app_connect_timeout = 0
 

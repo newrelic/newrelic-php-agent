@@ -1076,6 +1076,107 @@ static void test_agent_find_or_add_app_unlocked_while_waiting(void) {
   nr_applist_destroy(&applist);
 }
 
+/*
+ * The agent waits for an app to connect only once. After a wait that timed
+ * out, a later call makes one attempt, whatever its timeout.
+ */
+static void test_agent_find_or_add_app_waits_once_after_timeout(void) {
+  test_app_state_t* p = (test_app_state_t*)tlib_getspecific();
+  test_app_state_t saved = *p;
+  nrapplist_t* applist = nr_applist_create();
+  nr_app_info_t info;
+  nrapp_t* app;
+  const nrtime_t timeout = 100 * NR_TIME_DIVISOR_MS;
+
+  test_wait_info_init(&info, "appname_waits_once_after_timeout");
+  test_wait_add_app(applist, &info, 0, 0);
+
+  /* Every poll sends a query, and every query fails. */
+  p->last_daemon_query_reset = true;
+  p->cmd_appinfo_succeed = false;
+  p->fail_until_lock_taken = false;
+  p->cmd_appinfo_called = 0;
+
+  app = nr_agent_find_or_add_app(applist, &info, NULL, timeout);
+  tlib_pass_if_null("first call waits", app);
+  tlib_pass_if_true("first call waits", p->cmd_appinfo_called > 1,
+                    "multiple appinfo calls expected, got %d",
+                    p->cmd_appinfo_called);
+  tlib_pass_if_true("first call waits", applist->apps[0]->connect_wait_done,
+                    "connect_wait_done=%d",
+                    (int)applist->apps[0]->connect_wait_done);
+
+  p->cmd_appinfo_called = 0;
+  app = nr_agent_find_or_add_app(applist, &info, NULL, timeout);
+  tlib_pass_if_null("second call makes one attempt", app);
+  tlib_pass_if_int_equal("second call makes one attempt", 1,
+                         p->cmd_appinfo_called);
+
+  /* The app still connects when a later query succeeds. */
+  p->cmd_appinfo_succeed = true;
+  p->use_cmd_appinfo_state = true;
+  p->cmd_appinfo_state = NR_APP_OK;
+  p->cmd_appinfo_called = 0;
+  app = nr_agent_find_or_add_app(applist, &info, NULL, timeout);
+  tlib_pass_if_not_null("later call connects", app);
+  tlib_pass_if_int_equal("later call connects", 1, p->cmd_appinfo_called);
+  if (NULL != app) {
+    tlib_pass_if_int_equal("later call connects", (int)NR_APP_OK,
+                           (int)app->state);
+    nrt_mutex_unlock(&app->app_lock);
+  }
+
+  *p = saved;
+  nr_app_info_destroy_fields(&info);
+  nr_applist_destroy(&applist);
+}
+
+/*
+ * A call that found the app connected counts as the wait too: when the app
+ * is unknown again later, such as after a daemon restart, a call makes one
+ * attempt, whatever its timeout.
+ */
+static void test_agent_find_or_add_app_waits_once_after_connect(void) {
+  test_app_state_t* p = (test_app_state_t*)tlib_getspecific();
+  test_app_state_t saved = *p;
+  nrapplist_t* applist = nr_applist_create();
+  nr_app_info_t info;
+  nrapp_t* app;
+  const nrtime_t timeout = 100 * NR_TIME_DIVISOR_MS;
+
+  test_wait_info_init(&info, "appname_waits_once_after_connect");
+  test_wait_add_app(applist, &info, 0, 0);
+
+  /* Every poll sends a query. */
+  p->last_daemon_query_reset = true;
+  p->cmd_appinfo_succeed = true;
+  p->use_cmd_appinfo_state = true;
+  p->cmd_appinfo_state = NR_APP_OK;
+  p->fail_until_lock_taken = false;
+  p->cmd_appinfo_called = 0;
+
+  app = nr_agent_find_or_add_app(applist, &info, NULL, timeout);
+  tlib_pass_if_not_null("first call connects", app);
+  tlib_pass_if_int_equal("first call connects", 1, p->cmd_appinfo_called);
+  if (NULL != app) {
+    tlib_pass_if_true("first call connects", app->connect_wait_done,
+                      "connect_wait_done=%d", (int)app->connect_wait_done);
+    nrt_mutex_unlock(&app->app_lock);
+  }
+
+  /* The daemon no longer knows the app. */
+  p->cmd_appinfo_state = NR_APP_UNKNOWN;
+  p->cmd_appinfo_called = 0;
+  app = nr_agent_find_or_add_app(applist, &info, NULL, timeout);
+  tlib_pass_if_null("lost app makes one attempt", app);
+  tlib_pass_if_int_equal("lost app makes one attempt", 1,
+                         p->cmd_appinfo_called);
+
+  *p = saved;
+  nr_app_info_destroy_fields(&info);
+  nr_applist_destroy(&applist);
+}
+
 static void test_verify_id(void) {
   nrapp_t* app;
   nrapplist_t* applist = nr_applist_create();
@@ -1986,6 +2087,8 @@ void test_main(void* p NRUNUSED) {
   test_agent_find_or_add_app_no_query_before_timeout();
   test_agent_find_or_add_app_query_before_timeout();
   test_agent_find_or_add_app_unlocked_while_waiting();
+  test_agent_find_or_add_app_waits_once_after_timeout();
+  test_agent_find_or_add_app_waits_once_after_connect();
   test_verify_id();
   test_app_consider_appinfo();
   test_app_consider_appinfo_failure();

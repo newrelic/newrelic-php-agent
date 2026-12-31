@@ -565,6 +565,16 @@ nrapp_t* nr_agent_find_or_add_app(nrapplist_t* applist,
   }
 
   /*
+   * Only wait for the app to connect until one transaction start has
+   * finished waiting for it. Otherwise every transaction start would wait
+   * for as long as the app can't connect, such as during a daemon outage.
+   * Starts that began before the first one finished keep their own wait.
+   */
+  if (app->connect_wait_done) {
+    timeout = 0;
+  }
+
+  /*
    * Query the daemon about the state of the application, if appropriate.
    */
   start_time = nr_get_time();
@@ -573,6 +583,7 @@ nrapp_t* nr_agent_find_or_add_app(nrapplist_t* applist,
     nr_app_consider_appinfo(app, time(0));
 
     if (NR_APP_OK == app->state || NR_APP_INVALID == app->state) {
+      app->connect_wait_done = true;
       return app;
     }
 
@@ -592,6 +603,7 @@ nrapp_t* nr_agent_find_or_add_app(nrapplist_t* applist,
     nrt_mutex_lock(&app->app_lock);
   }
 
+  app->connect_wait_done = true;
   nrt_mutex_unlock(&app->app_lock);
   return 0;
 }

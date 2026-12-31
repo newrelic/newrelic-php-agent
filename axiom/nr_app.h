@@ -133,6 +133,9 @@ typedef struct _nrapp_t {
                                this app */
   int failed_daemon_query_count; /* Used by agent: Number of times daemon query
                                     has not returned valid */
+  bool connect_wait_done; /* Used by agent: A transaction start has finished
+                             its wait for this app to connect, so later ones
+                             don't wait (see nr_agent_find_or_add_app) */
   nrrules_t* url_rules; /* From New Relic backend - rules for txn path. Only
                            used by agent. */
   nrrules_t* txn_rules; /* From New Relic backend - rules for full txn metric
@@ -249,7 +252,9 @@ extern nrapp_t* nr_app_verify_id(nrapplist_t* applist,
  *              provide the settings hash upon app creation.
  *           4. Specifies the maximum time to wait for a connection to be
  *              established; a value of 0 causes the method to make only one
- *              attempt at connecting to the daemon.
+ *              attempt at connecting to the daemon. The wait applies only
+ *              until a call for this application has returned, connected or
+ *              not; later calls make one attempt.
  *
  * Returns : A pointer to the locked valid application if it, or NULL if the
  *           application is unknown or invalid, or if there was any form of
