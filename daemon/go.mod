@@ -5,9 +5,9 @@ go 1.26.0
 toolchain go1.27.5
 
 require (
-	github.com/google/flatbuffers v25.12.19+incompatible
+	github.com/google/flatbuffers v26.12.11+incompatible
 	golang.org/x/net v0.65.0
-	google.golang.org/grpc v1.85.1
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
 
