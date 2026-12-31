@@ -443,10 +443,11 @@ typedef struct _shared_globals_t {
   nr_segment_t* fiber_parent_segment;
 
   /*
-   * True from the switch that starts a new fiber until the first call in it
-   * (or the next switch). With transaction_tracer.detail = 0, that call is
-   * the entry call of the fiber, which gets a segment although it has no
-   * wraprec. See nr_php_instrument_func_begin.
+   * True from the switch that starts a new fiber until the first call in it.
+   * With transaction_tracer.detail = 0, that call is the entry call of the
+   * fiber, which gets a segment although it has no wraprec. Set only when
+   * there is a transaction and the function of the fiber is a user function,
+   * so that nothing leaves it set. See nr_php_instrument_func_begin.
    */
   bool fiber_entry_pending;
 

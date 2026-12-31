@@ -560,8 +560,9 @@ static void test_fiber_segment_parenting(void) {
   outer = nr_segment_children_get(&root->children, 0);
   tlib_pass_if_not_null("the outer function has a segment", outer);
   if (NULL != outer) {
-    tlib_pass_if_not_null("the child of the root is not a segment of a fiber",
-                          outer->wraprec);
+    tlib_pass_if_not_null(
+        "the child of the root is the segment of the function with a wraprec",
+        outer->wraprec);
     tlib_pass_if_size_t_equal("the outer function has one child", 1,
                               nr_segment_children_size(&outer->children));
     inner = nr_segment_children_get(&outer->children, 0);
@@ -711,6 +712,32 @@ static void test_fiber_segment_ended_by_entry_call_only(void) {
 }
 #endif /* PHP 8.1+ */
 
+/*
+ * A fiber that starts when there is no transaction, as in a worker between
+ * transactions, does not leave the mark of an entry call set: no begin hook
+ * would clear it, and the first call in the next transaction would take it.
+ */
+static void test_fiber_entry_not_pending_without_transaction(void) {
+  tlib_php_engine_create(OBSERVER_TEST_INI "newrelic.fibers.disabled=false");
+  tlib_php_request_start();
+  NRINI(tt_detail) = 0;
+
+  nr_php_txn_end(0, 0);
+  tlib_pass_if_null("there is no transaction", NRPRG(txn));
+
+  tlib_php_request_eval(
+      "$fiber = new Fiber(function () { return 1; });"
+      "$fiber->start();");
+
+  tlib_pass_if_false("a fiber started without a transaction leaves no mark",
+                     NRPRG_SHARED(fiber_entry_pending), "pending=%d",
+                     NRPRG_SHARED(fiber_entry_pending));
+
+  NRINI(tt_detail) = 1;
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+
 void test_main(void* p NRUNUSED) {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP8.0+ */
   test_register_handlers_globally_disabled();
@@ -729,5 +756,6 @@ void test_main(void* p NRUNUSED) {
   test_fiber_segment_transaction_restarted();
   test_fiber_segment_never_resumed();
   test_fiber_segment_ended_by_entry_call_only();
+  test_fiber_entry_not_pending_without_transaction();
 #endif
 }
