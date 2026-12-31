@@ -497,6 +497,8 @@ static inline void nr_fiber_set_fiber_parent_segment(zend_fiber_context* zfc) {
 
 static void nr_fiber_switch_observe(zend_fiber_context* from,
                                     zend_fiber_context* to) {
+  zend_fiber* fiber = NULL;
+
   NR_FIBER_USED_CREATE_METRIC
 
   if (NULL == from || NULL == to) {
@@ -534,16 +536,22 @@ static void nr_fiber_switch_observe(zend_fiber_context* from,
    * parented to the "from" context. */
   if (ZEND_FIBER_STATUS_INIT == to->status) {
     nr_fiber_set_fiber_parent_segment(from);
+
+    /*
+     * With transaction_tracer.detail = 0 the first call in a new fiber is its
+     * entry call, which gets a segment (see nr_php_instrument_func_begin).
+     * Only a user function reaches that code, so the flag is set only when
+     * the function of the fiber is one.
+     */
+    if (0 == NRINI(tt_detail)) {
+      fiber = zend_fiber_from_context(to);
+      NRPRG_SHARED(fiber_entry_pending)
+          = (NULL != fiber && NULL != fiber->fci_cache.function_handler
+             && ZEND_USER_FUNCTION == fiber->fci_cache.function_handler->type);
+    }
   } else if (ZEND_FIBER_STATUS_SUSPENDED == to->status) {
     nr_fiber_handle_suspend_time();
   }
-
-  /*
-   * With transaction_tracer.detail = 0 the first call in a new fiber is its
-   * entry call, which gets a segment (see nr_php_instrument_func_begin).
-   */
-  NRPRG_SHARED(fiber_entry_pending)
-      = (ZEND_FIBER_STATUS_INIT == to->status && 0 == NRINI(tt_detail));
 
   if (NR_FAILURE
       == nr_fiber_switch_global_context(NRPRG(fiber_globals_map),
