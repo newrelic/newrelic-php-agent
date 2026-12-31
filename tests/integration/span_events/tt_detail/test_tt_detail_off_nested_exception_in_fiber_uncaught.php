@@ -32,48 +32,55 @@ display_errors=1
 ^\s*Fatal error: Uncaught Exception: deep
 */
 
-/*EXPECT_SPAN_EVENTS_LIKE
+/*EXPECT_SPAN_EVENTS
 [
+  "?? agent run id",
+  {
+    "reservoir_size": "??",
+    "events_seen": 2
+  },
   [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_ROOT]",
-      "name": "OtherTransaction\/php__FILE__",
-      "sampled": true,
-      "nr.entryPoint": true,
-      "transaction.name": "OtherTransaction\/php__FILE__",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {
-      "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
-      "error.class": "Exception"
-    }
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_FIBER_FN]",
-      "name": "Custom\/fiber_fn",
-      "sampled": true,
-      "parentId": "ENV[GUID_ROOT]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {
-      "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
-      "error.class": "Exception"
-    }
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_ROOT]",
+        "name": "OtherTransaction\/php__FILE__",
+        "sampled": true,
+        "nr.entryPoint": true,
+        "transaction.name": "OtherTransaction\/php__FILE__",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {
+        "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
+        "error.class": "Exception"
+      }
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_FIBER_FN]",
+        "name": "Custom\/fiber_fn",
+        "sampled": true,
+        "parentId": "ENV[GUID_ROOT]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {
+        "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
+        "error.class": "Exception"
+      }
+    ]
   ]
 ]
 */

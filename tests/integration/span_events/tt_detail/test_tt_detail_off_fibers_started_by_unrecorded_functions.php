@@ -9,10 +9,10 @@ An application starts a fiber a, which calls a traced function. The traced
 function starts a fiber b, which calls another traced function, which starts a
 fiber c. An unrecorded function in c starts a fiber d, which calls a third
 traced function. With newrelic.transaction_tracer.detail set to 0 the entry
-closures of the fibers and the unrecorded function are not recorded. Each
-traced function is a child of the traced function that started the fiber it
-runs in, as it would be if it had been called by it, however many fibers and
-unrecorded functions are in between.
+closures of the fibers and the unrecorded function are not recorded. The first
+traced function is a child of the root. Each of the others is a child of the
+traced function that started the fiber it runs in, as it would be if it had
+been called by it, however many fibers and unrecorded functions are in between.
 */
 
 /*SKIPIF
@@ -33,76 +33,83 @@ newrelic.fibers.disabled = false
 done
 */
 
-/*EXPECT_SPAN_EVENTS_LIKE
+/*EXPECT_SPAN_EVENTS
 [
+  "?? agent run id",
+  {
+    "reservoir_size": "??",
+    "events_seen": 4
+  },
   [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_ROOT]",
-      "name": "OtherTransaction\/php__FILE__",
-      "sampled": true,
-      "nr.entryPoint": true,
-      "transaction.name": "OtherTransaction\/php__FILE__",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_A]",
-      "name": "Custom\/a_fn",
-      "sampled": true,
-      "parentId": "ENV[GUID_ROOT]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_B]",
-      "name": "Custom\/b_fn",
-      "sampled": true,
-      "parentId": "ENV[GUID_A]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_D]",
-      "name": "Custom\/d_fn",
-      "sampled": true,
-      "parentId": "ENV[GUID_B]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_ROOT]",
+        "name": "OtherTransaction\/php__FILE__",
+        "sampled": true,
+        "nr.entryPoint": true,
+        "transaction.name": "OtherTransaction\/php__FILE__",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_A]",
+        "name": "Custom\/a_fn",
+        "sampled": true,
+        "parentId": "ENV[GUID_ROOT]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_B]",
+        "name": "Custom\/b_fn",
+        "sampled": true,
+        "parentId": "ENV[GUID_A]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_D]",
+        "name": "Custom\/d_fn",
+        "sampled": true,
+        "parentId": "ENV[GUID_B]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ]
   ]
 ]
 */

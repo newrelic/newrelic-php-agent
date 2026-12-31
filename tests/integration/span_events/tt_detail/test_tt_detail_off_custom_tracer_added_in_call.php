@@ -30,110 +30,117 @@ newrelic.special.expensive_node_min = 50us
 done
 */
 
-/*EXPECT_SPAN_EVENTS_LIKE
+/*EXPECT_SPAN_EVENTS
 [
+  "?? agent run id",
+  {
+    "reservoir_size": "??",
+    "events_seen": 6
+  },
   [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_ROOT]",
-      "name": "OtherTransaction\/php__FILE__",
-      "sampled": true,
-      "nr.entryPoint": true,
-      "transaction.name": "OtherTransaction\/php__FILE__",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_P1]",
-      "name": "Custom\/parent_fn",
-      "sampled": true,
-      "parentId": "ENV[GUID_ROOT]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_A1]",
-      "name": "Custom\/after_fn",
-      "sampled": true,
-      "parentId": "ENV[GUID_P1]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_P2]",
-      "name": "Custom\/parent_fn",
-      "sampled": true,
-      "parentId": "ENV[GUID_ROOT]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_T2]",
-      "name": "Custom\/target_fn",
-      "sampled": true,
-      "parentId": "ENV[GUID_P2]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_A2]",
-      "name": "Custom\/after_fn",
-      "sampled": true,
-      "parentId": "ENV[GUID_P2]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_ROOT]",
+        "name": "OtherTransaction\/php__FILE__",
+        "sampled": true,
+        "nr.entryPoint": true,
+        "transaction.name": "OtherTransaction\/php__FILE__",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_P1]",
+        "name": "Custom\/parent_fn",
+        "sampled": true,
+        "parentId": "ENV[GUID_ROOT]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_A1]",
+        "name": "Custom\/after_fn",
+        "sampled": true,
+        "parentId": "ENV[GUID_P1]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_P2]",
+        "name": "Custom\/parent_fn",
+        "sampled": true,
+        "parentId": "ENV[GUID_ROOT]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_T2]",
+        "name": "Custom\/target_fn",
+        "sampled": true,
+        "parentId": "ENV[GUID_P2]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_A2]",
+        "name": "Custom\/after_fn",
+        "sampled": true,
+        "parentId": "ENV[GUID_P2]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ]
   ]
 ]
 */

@@ -5,9 +5,10 @@
  */
 
 /*DESCRIPTION
-An application calls an unrecorded function that catches an exception thrown by
-an unrecorded function two levels below a traced function. The exception passes
-through the traced function. With newrelic.transaction_tracer.detail set to 0,
+An application calls an unrecorded function that calls a traced function. An
+unrecorded function two levels below the traced function throws an exception,
+which passes through the traced function and is caught by the first function.
+With newrelic.transaction_tracer.detail set to 0,
 the traced function span carries the error, the root does not, and the agent
 reports no error because the exception does not reach the top of the
 transaction.
@@ -32,45 +33,52 @@ display_errors=1
 caught: deep
 */
 
-/*EXPECT_SPAN_EVENTS_LIKE
+/*EXPECT_SPAN_EVENTS
 [
+  "?? agent run id",
+  {
+    "reservoir_size": "??",
+    "events_seen": 2
+  },
   [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_ROOT]",
-      "name": "OtherTransaction\/php__FILE__",
-      "sampled": true,
-      "nr.entryPoint": true,
-      "transaction.name": "OtherTransaction\/php__FILE__",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_MIDDLE]",
-      "name": "Custom\/middle",
-      "sampled": true,
-      "parentId": "ENV[GUID_ROOT]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {
-      "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
-      "error.class": "Exception"
-    }
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_ROOT]",
+        "name": "OtherTransaction\/php__FILE__",
+        "sampled": true,
+        "nr.entryPoint": true,
+        "transaction.name": "OtherTransaction\/php__FILE__",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_LEVEL2]",
+        "name": "Custom\/level2",
+        "sampled": true,
+        "parentId": "ENV[GUID_ROOT]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {
+        "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
+        "error.class": "Exception"
+      }
+    ]
   ]
 ]
 */
@@ -92,25 +100,25 @@ function thrower() {
   throw new Exception('deep');
 }
 
-function below_middle() {
+function level3() {
   thrower();
 }
 
-function middle() {
-  env_var_for_expects("GUID_MIDDLE", newrelic_get_linking_metadata()['span.id'] ?? '');
-  below_middle();
+function level2() {
+  env_var_for_expects("GUID_LEVEL2", newrelic_get_linking_metadata()['span.id'] ?? '');
+  level3();
 }
 
-function outer_catcher() {
+function level1() {
   // prevent from optimizing this function away
   error_reporting(error_reporting());
   try {
-    middle();
+    level2();
   } catch (Exception $e) {
     echo 'caught: ' . $e->getMessage() . PHP_EOL;
   }
 }
 
-newrelic_add_custom_tracer('middle');
+newrelic_add_custom_tracer('level2');
 env_var_for_expects("GUID_ROOT", newrelic_get_linking_metadata()['span.id'] ?? '');
-outer_catcher();
+level1();

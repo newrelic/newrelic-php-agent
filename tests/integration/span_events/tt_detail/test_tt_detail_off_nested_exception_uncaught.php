@@ -31,48 +31,55 @@ display_errors=1
 ^\s*Fatal error: Uncaught Exception: deep
 */
 
-/*EXPECT_SPAN_EVENTS_LIKE
+/*EXPECT_SPAN_EVENTS
 [
+  "?? agent run id",
+  {
+    "reservoir_size": "??",
+    "events_seen": 2
+  },
   [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_ROOT]",
-      "name": "OtherTransaction\/php__FILE__",
-      "sampled": true,
-      "nr.entryPoint": true,
-      "transaction.name": "OtherTransaction\/php__FILE__",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {
-      "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
-      "error.class": "Exception"
-    }
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_MIDDLE]",
-      "name": "Custom\/middle",
-      "sampled": true,
-      "parentId": "ENV[GUID_ROOT]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {
-      "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
-      "error.class": "Exception"
-    }
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_ROOT]",
+        "name": "OtherTransaction\/php__FILE__",
+        "sampled": true,
+        "nr.entryPoint": true,
+        "transaction.name": "OtherTransaction\/php__FILE__",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {
+        "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
+        "error.class": "Exception"
+      }
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_LEVEL2]",
+        "name": "Custom\/level2",
+        "sampled": true,
+        "parentId": "ENV[GUID_ROOT]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {
+        "error.message": "Uncaught exception 'Exception' with message 'deep' in __FILE__:??",
+        "error.class": "Exception"
+      }
+    ]
   ]
 ]
 */
@@ -136,20 +143,20 @@ function thrower() {
   throw new Exception('deep');
 }
 
-function below_middle() {
+function level3() {
   thrower();
 }
 
-function middle() {
-  env_var_for_expects("GUID_MIDDLE", newrelic_get_linking_metadata()['span.id'] ?? '');
-  below_middle();
+function level2() {
+  env_var_for_expects("GUID_LEVEL2", newrelic_get_linking_metadata()['span.id'] ?? '');
+  level3();
 }
 
-function above_middle() {
-  middle();
+function level1() {
+  level2();
 }
 
-newrelic_add_custom_tracer('middle');
+newrelic_add_custom_tracer('level2');
 env_var_for_expects("GUID_ROOT", newrelic_get_linking_metadata()['span.id'] ?? '');
-above_middle();
+level1();
 echo 'Should not see this.' . PHP_EOL;

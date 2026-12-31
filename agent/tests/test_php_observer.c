@@ -522,11 +522,12 @@ NR_PHP_WRAPPER_END
  * With transaction_tracer.detail = 0 the entry function of a fiber has no
  * wraprec and so would get no segment, but the begin hook starts one for it:
  * the functions recorded in the fiber are its children, and it is a child of
- * the function that started the fiber. func_end discards it, as it has no
- * ID or attributes, when the call that began it ends, so a
- * function recorded in a fiber that a recorded function started in another
- * fiber is a child of that function, as it would be if it had been called by
- * it. Without the segment of the fiber it would be a child of the root.
+ * the function that started the fiber. func_end discards it when the call that
+ * began it ends, as it has no ID or attributes, and its children move to its
+ * parent. So a function recorded in a fiber that a recorded function started
+ * in another fiber is a child of that function, as it would be if it had been
+ * called by it. Without the segment of the fiber it would be a child of the
+ * root.
  */
 static void test_fiber_segment_parenting(void) {
   nr_segment_t* root;
@@ -581,9 +582,10 @@ static void test_fiber_segment_parenting(void) {
 
 /*
  * The segment of a fiber belongs to the transaction that was current when the
- * fiber started. When the transaction ends while the fiber runs, the segment
- * is gone with it, and the entry call of the fiber is not the call that began
- * in the new transaction: func_end must not end a segment of it.
+ * fiber started. When that transaction ends while the fiber runs and another
+ * one starts, the segment is gone with it, and the entry call of the fiber ends
+ * in the new transaction: func_end must not end a segment of it, so the new
+ * transaction has no segment of the fiber.
  */
 static void test_fiber_segment_transaction_restarted(void) {
   tlib_php_engine_create(OBSERVER_TEST_INI "newrelic.fibers.disabled=false");
@@ -657,8 +659,8 @@ static void test_fiber_segment_never_resumed(void) {
 /*
  * Only the entry call of a fiber ends the segment of the fiber, whatever the
  * fiber does while it runs: unrecorded functions that call each other, a
- * callback that an internal function calls, and a suspend and resume in the
- * middle of a call. The recorded functions called in all of this are children
+ * callback that an internal function calls, and a suspend and resume between
+ * two calls. The recorded functions called in all of this are children
  * of the root, once the segment of the fiber is discarded, and no segment is
  * left open.
  */

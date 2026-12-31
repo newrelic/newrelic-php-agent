@@ -27,67 +27,74 @@ newrelic.special.expensive_node_min = 50us
 */
 
 /*EXPECT
-traced_leaf called
+level2 called
 */
 
-/*EXPECT_SPAN_EVENTS_LIKE
+/*EXPECT_SPAN_EVENTS
 [
+  "?? agent run id",
+  {
+    "reservoir_size": "??",
+    "events_seen": 2
+  },
   [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_ROOT]",
-      "name": "OtherTransaction\/php__FILE__",
-      "sampled": true,
-      "nr.entryPoint": true,
-      "transaction.name": "OtherTransaction\/php__FILE__",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
-  ],
-  [
-    {
-      "category": "generic",
-      "type": "Span",
-      "guid": "ENV[GUID_LEAF]",
-      "name": "Custom\/traced_leaf",
-      "sampled": true,
-      "parentId": "ENV[GUID_ROOT]",
-      "traceId": "??",
-      "transactionId": "??",
-      "timestamp": "??",
-      "duration": "??",
-      "priority": "??"
-    },
-    {},
-    {}
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_ROOT]",
+        "name": "OtherTransaction\/php__FILE__",
+        "sampled": true,
+        "nr.entryPoint": true,
+        "transaction.name": "OtherTransaction\/php__FILE__",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ],
+    [
+      {
+        "category": "generic",
+        "type": "Span",
+        "guid": "ENV[GUID_LEVEL2]",
+        "name": "Custom\/level2",
+        "sampled": true,
+        "parentId": "ENV[GUID_ROOT]",
+        "traceId": "??",
+        "transactionId": "??",
+        "timestamp": "??",
+        "duration": "??",
+        "priority": "??"
+      },
+      {},
+      {}
+    ]
   ]
 ]
 */
 
 require_once(realpath(dirname(__FILE__)) . '/../../../include/helpers.php');
 
-function traced_leaf() {
-  env_var_for_expects("GUID_LEAF", newrelic_get_linking_metadata()['span.id'] ?? '');
+function level2() {
+  env_var_for_expects("GUID_LEVEL2", newrelic_get_linking_metadata()['span.id'] ?? '');
   time_nanosleep(0, 100 * 1000);
-  echo 'traced_leaf called' . PHP_EOL;
+  echo 'level2 called' . PHP_EOL;
 }
 
-function untraced_middle() {
+function level1() {
   // prevent from optimizing this function away
   error_reporting(error_reporting());
   // 100 microseconds is 2 x newrelic.special.expensive_node_min
   time_nanosleep(0, 100 * 1000);
-  traced_leaf();
+  level2();
 }
 
-newrelic_add_custom_tracer('traced_leaf');
+newrelic_add_custom_tracer('level2');
 
 env_var_for_expects("GUID_ROOT", newrelic_get_linking_metadata()['span.id'] ?? '');
 
-untraced_middle();
+level1();
