@@ -274,6 +274,63 @@ end:
   nr_buffer_destroy(&buf);
 }
 
+/*
+ * The "OpenSSL Library Version" row comes from OpenSSL_version() and names
+ * the libssl loaded at runtime, unlike OPENSSL_VERSION_TEXT, which names the
+ * headers PHP was built against.
+ */
+static void nr_php_gather_openssl_version(nrobj_t* env TSRMLS_DC) {
+  zend_module_entry* openssl
+      = nr_php_zend_hash_find_ptr(&module_registry, "openssl");
+  nrbuf_t* buf;
+  php_output_handler* handler;
+  nrobj_t* info;
+  const char* version;
+  int save_sapi_flag;
+
+  if (NULL == openssl) {
+    return;
+  }
+
+  handler = php_output_handler_create_internal(
+      NR_PSTR("New Relic openssl info"), phpinfo_output_handler, 4096,
+      PHP_OUTPUT_HANDLER_STDFLAGS TSRMLS_CC);
+  if (NULL == handler) {
+    return;
+  }
+
+  buf = nr_buffer_create(4096, 0);
+  php_output_handler_set_context(handler, buf, NULL TSRMLS_CC);
+  if (SUCCESS != php_output_handler_start(handler TSRMLS_CC)) {
+    php_output_handler_free(&handler TSRMLS_CC);
+    nr_buffer_destroy(&buf);
+    return;
+  }
+
+  save_sapi_flag = sapi_module.phpinfo_as_text;
+  sapi_module.phpinfo_as_text = 1;
+  php_info_print_module(openssl);
+  sapi_module.phpinfo_as_text = save_sapi_flag;
+
+  /*
+   * php_output_discard() would pass PHP_OUTPUT_HANDLER_CLEAN to the handler,
+   * which resets the buffer. php_output_end() keeps it, and the handler
+   * passes no data on, so nothing is printed. It also frees the handler.
+   */
+  php_output_end(TSRMLS_C);
+
+  info = nro_new_hash();
+  nr_php_parse_rocket_assignment_list(nr_remove_const(nr_buffer_cptr(buf)),
+                                      nr_buffer_len(buf), info);
+  version = nro_get_hash_string(info, "OpenSSL Library Version", NULL);
+  if (!nr_strempty(version)) {
+    nro_set_hash_string(env, "OpenSSL version", version);
+  }
+
+  nro_delete(info);
+  nr_buffer_destroy(&buf);
+}
+
 static void nr_php_gather_machine_information(nrobj_t* env) {
   const char* dyno_value = NULL;
   char final[2048];
@@ -604,6 +661,7 @@ nrobj_t* nr_php_get_environment(TSRMLS_D) {
   nr_php_gather_php_information(env TSRMLS_CC);
   nr_php_gather_machine_information(env);
   nr_php_gather_dynamic_modules(env TSRMLS_CC);
+  nr_php_gather_openssl_version(env TSRMLS_CC);
   nr_php_gather_dispatcher_information(env);
   nr_php_get_environment_variables(TSRMLS_C);
   nr_php_gather_v2_docker_id();
