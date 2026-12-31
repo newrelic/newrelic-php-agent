@@ -27,6 +27,10 @@
 #include "util_memory.h"
 #include "util_syscalls.h"
 
+#ifdef ZEND_MAX_EXECUTION_TIMERS
+#pragma weak zend_max_execution_timer_shutdown
+#endif
+
 static void test_nr_php_get_daemon_startup_mode(void) {
   nr_daemon_startup_mode_t daemon_startup_mode;
 
@@ -213,7 +217,9 @@ static void test_ini_startup_refresh_keeps_process_globals(void) {
 static void end_tsrm_thread(void) {
 #ifdef ZEND_MAX_EXECUTION_TIMERS
   /* Delete the timer PHP created for this thread. */
-  zend_max_execution_timer_shutdown();
+  if (NULL != zend_max_execution_timer_shutdown) {
+    zend_max_execution_timer_shutdown();
+  }
 #endif
   /* Free what request shutdown would have: the thread's working directory. */
   virtual_cwd_deactivate();
@@ -895,9 +901,9 @@ static void test_refresh_leaves_every_process_global_setting_alone(void) {
     tlib_pass_if_int_equal(ints[i].ini_name, atoi(ints[i].ini_value),
                            *ints[i].field);
   }
-  tlib_pass_if_uint64_t_equal("newrelic.daemon.app_connect_timeout",
-                              7 * NR_TIME_DIVISOR,
-                              NR_PHP_PROCESS_GLOBALS(daemon_app_connect_timeout));
+  tlib_pass_if_uint64_t_equal(
+      "newrelic.daemon.app_connect_timeout", 7 * NR_TIME_DIVISOR,
+      NR_PHP_PROCESS_GLOBALS(daemon_app_connect_timeout));
   tlib_pass_if_uint64_t_equal("newrelic.special.expensive_node_min",
                               9 * NR_TIME_DIVISOR_MS,
                               NR_PHP_PROCESS_GLOBALS(expensive_min));

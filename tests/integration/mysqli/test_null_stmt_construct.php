@@ -15,6 +15,9 @@ to optional arguments for mysqli_stmt:__construct on PHP 8.1+
 if (version_compare(PHP_VERSION, "8.1", "<")) {
   die("skip: Deprecation warning PHP 8.1+ specific\n");
 }
+if (version_compare(PHP_VERSION, "8.6", ">=")) {
+  die("skip: Deprecation warning forced in PHP 8.6+\n");
+}
 */
 
 /*INI
