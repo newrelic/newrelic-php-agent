@@ -710,7 +710,6 @@ static void test_fiber_segment_ended_by_entry_call_only(void) {
   tlib_php_request_end();
   tlib_php_engine_destroy();
 }
-#endif /* PHP 8.1+ */
 
 /*
  * A fiber that starts when there is no transaction, as in a worker between
@@ -749,6 +748,7 @@ static void test_fiber_entry_not_pending_when_not_recording(void) {
   tlib_php_request_end();
   tlib_php_engine_destroy();
 }
+#endif /* PHP 8.1+ */
 
 void test_main(void* p NRUNUSED) {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP8.0+ */
