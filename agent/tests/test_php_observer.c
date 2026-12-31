@@ -714,21 +714,33 @@ static void test_fiber_segment_ended_by_entry_call_only(void) {
 
 /*
  * A fiber that starts when there is no transaction, as in a worker between
- * transactions, does not leave the mark of an entry call set: no begin hook
- * would clear it, and the first call in the next transaction would take it.
+ * transactions, or when the transaction is not recording, as after
+ * newrelic_ignore_transaction(), does not leave the mark of an entry call set:
+ * no begin hook would clear it, and the first call in the next transaction
+ * would take it.
  */
-static void test_fiber_entry_not_pending_without_transaction(void) {
+static void test_fiber_entry_not_pending_when_not_recording(void) {
+  const char* start_fiber
+      = "$fiber = new Fiber(function () { return 1; });"
+        "$fiber->start();";
+
   tlib_php_engine_create(OBSERVER_TEST_INI "newrelic.fibers.disabled=false");
   tlib_php_request_start();
   NRINI(tt_detail) = 0;
 
+  NRPRG(txn)->status.recording = 0;
+  tlib_php_request_eval(start_fiber);
+  tlib_pass_if_false(
+      "a fiber started in a transaction that is not recording "
+      "leaves no mark",
+      NRPRG_SHARED(fiber_entry_pending), "pending=%d",
+      NRPRG_SHARED(fiber_entry_pending));
+  NRPRG(txn)->status.recording = 1;
+  NRPRG_SHARED(fiber_entry_pending) = false;
+
   nr_php_txn_end(0, 0);
   tlib_pass_if_null("there is no transaction", NRPRG(txn));
-
-  tlib_php_request_eval(
-      "$fiber = new Fiber(function () { return 1; });"
-      "$fiber->start();");
-
+  tlib_php_request_eval(start_fiber);
   tlib_pass_if_false("a fiber started without a transaction leaves no mark",
                      NRPRG_SHARED(fiber_entry_pending), "pending=%d",
                      NRPRG_SHARED(fiber_entry_pending));
@@ -756,6 +768,6 @@ void test_main(void* p NRUNUSED) {
   test_fiber_segment_transaction_restarted();
   test_fiber_segment_never_resumed();
   test_fiber_segment_ended_by_entry_call_only();
-  test_fiber_entry_not_pending_without_transaction();
+  test_fiber_entry_not_pending_when_not_recording();
 #endif
 }

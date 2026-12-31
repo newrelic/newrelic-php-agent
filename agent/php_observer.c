@@ -540,11 +540,11 @@ static void nr_fiber_switch_observe(zend_fiber_context* from,
     /*
      * With transaction_tracer.detail = 0 the first call in a new fiber is its
      * entry call, which gets a segment (see nr_php_instrument_func_begin).
-     * Only a user function reaches that code, and only with a transaction,
-     * so the flag is set only when the function of the fiber is a user
-     * function and there is a transaction.
+     * Only a user function reaches that code, and only while the transaction
+     * is recording, so the flag is set only when the function of the fiber is
+     * a user function and the transaction is recording.
      */
-    if (0 == NRINI(tt_detail) && NULL != NRPRG(txn)) {
+    if (0 == NRINI(tt_detail) && 1 == nr_php_recording()) {
       fiber = zend_fiber_from_context(to);
       NRPRG_SHARED(fiber_entry_pending)
           = (NULL != fiber && NULL != fiber->fci_cache.function_handler
