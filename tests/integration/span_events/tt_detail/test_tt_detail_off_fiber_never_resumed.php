@@ -9,8 +9,9 @@ An application starts a fiber whose entry function is not recorded. The fiber
 suspends inside a traced function and is never resumed: the application drops
 it. PHP unwinds the fiber when it is destroyed, so the traced function ends.
 With newrelic.transaction_tracer.detail set to 0 the fiber has a segment of its
-own, which ends with the fiber. The traced function is a child of the
-transaction's root span, and no segment stays open.
+own, which ends when its entry function ends, here when PHP unwinds the fiber.
+The traced function is a child of the transaction's root span, and no segment
+stays open.
 */
 
 /*SKIPIF

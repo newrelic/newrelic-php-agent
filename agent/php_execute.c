@@ -1734,29 +1734,6 @@ end:
     && !defined OVERWRITE_ZEND_EXECUTE_DATA /* PHP8+ and OAPI */
 
 #if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO
-void nr_php_fiber_segment_end(nr_segment_t* segment, zend_function* func) {
-  nr_php_execute_metadata_t metadata = {0};
-
-  if (NULL == segment) {
-    return;
-  }
-
-  /* As for any function at transaction_tracer.detail = 0. */
-  if (NULL == segment->id && NULL == segment->attributes) {
-    nr_segment_discard(&segment);
-    return;
-  }
-
-  if (NULL == func || ZEND_USER_FUNCTION != func->type) {
-    nr_segment_end(&segment);
-    return;
-  }
-
-  nr_php_execute_metadata_init(&metadata, &func->op_array);
-  nr_php_execute_segment_end(segment, &metadata, false);
-  nr_php_execute_metadata_release(&metadata);
-}
-
 void nr_fiber_show_fiber(zend_fiber_context* zfc, const char* fiber_action) {
   if (nrlikely(0 == NR_PHP_PROCESS_GLOBALS(special_flags).show_fibers)) {
     return;
@@ -1989,16 +1966,35 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
 
   /*
    * With transaction_tracer.detail = 0, a function without a wraprec gets no
-   * segment, as with PHP 7. The segment of a fiber's entry function is not
-   * needed for the link to the function that started the fiber: a fiber gets a
-   * segment of its own (see nr_fiber_switch_observe), which consumes
-   * fiber_parent_segment. Clear what is left, so that the next segment in any
-   * context does not take it.
+   * segment, as with PHP 7, with one exception: the entry function of a fiber.
+   * It gets a segment, so that the work in the fiber nests below the function
+   * that started it, as if it had been called, and the fiber always has a
+   * segment in its context. The first call after the switch that started the
+   * fiber is the entry call. func_end ends the segment when this call ends,
+   * and discards it unless it has an ID or attributes. For any other call,
+   * clear the parent of a fiber, so that the next segment in any context does
+   * not take it.
    */
   if (NULL == wraprec && 0 == NRINI(tt_detail)) {
+    if (nrunlikely(NRPRG_SHARED(fiber_entry_pending))) {
+      NRPRG_SHARED(fiber_entry_pending) = false;
+      txn = NRPRG(txn);
+      if (NULL != txn) {
+        segment
+            = nr_segment_start_with_idx(txn, NRPRG_SHARED(fiber_parent_segment),
+                                        txn->current_php_context_idx);
+        if (NULL != segment) {
+          NRPRG_CTX(fiber_entry_frame) = execute_data;
+          NRPRG_CTX(fiber_entry_txn_start) = nr_txn_start_time(txn);
+        }
+      }
+    }
     NRPRG_SHARED(fiber_parent_segment) = NULL;
     return;
   }
+
+  /* The entry call of a fiber has a wraprec: it gets its segment below. */
+  NRPRG_SHARED(fiber_entry_pending) = false;
 
   /* Only used for the next statement: the original function can end the
    * transaction. */
@@ -2063,7 +2059,28 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   }
 }
 
+/*
+ * Purpose : Tell whether a call is the entry call of a fiber, for which
+ *           func_begin started a segment at transaction_tracer.detail = 0.
+ *
+ * Params  : 1. The call being ended.
+ *
+ * Returns : True for that call, in the transaction in which it began.
+ *
+ * Notes   : Only the address of the call is compared: it is unique while the
+ *           call is running. The transaction may have been restarted during the
+ *           call, and a new transaction can get the address of one that was
+ *           freed, so the start time of the transaction in which the segment
+ *           was started is compared to that of the current one.
+ */
+static inline bool nr_php_observer_is_fiber_entry(
+    const zend_execute_data* execute_data) {
+  return execute_data == NRPRG_CTX(fiber_entry_frame) && NULL != NRPRG(txn)
+         && nr_txn_start_time(NRPRG(txn)) == NRPRG_CTX(fiber_entry_txn_start);
+}
+
 static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
+  bool fiber_entry = false;
   int zcaught = 0;
   nr_segment_t* segment = NULL;
   nruserfn_t* wraprec = NULL;
@@ -2106,6 +2123,17 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
   }
 
   wraprec = segment->wraprec;
+
+  /*
+   * With transaction_tracer.detail = 0, a call without a wraprec has a segment
+   * only if it is the entry call of a fiber. Clear the start time, so that the
+   * segment is ended once.
+   */
+  if (NULL == wraprec && 0 == NRINI(tt_detail)
+      && nr_php_observer_is_fiber_entry(execute_data)) {
+    fiber_entry = true;
+    NRPRG_CTX(fiber_entry_txn_start) = 0;
+  }
 
   if (segment->is_exception_handler) {
     /*
@@ -2171,8 +2199,8 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
     if (nrunlikely(zcaught)) {
       zend_bailout();
     }
-  } else if (!(NR_OP_ARRAY->function_name) && NULL == segment->id
-             && NULL == segment->attributes) {
+  } else if ((!(NR_OP_ARRAY->function_name) || fiber_entry)
+             && NULL == segment->id && NULL == segment->attributes) {
     /*
      * If there is no custom instrumentation and the function has no name, do
      * not record the segment, unless it must be reported. A segment that has
@@ -2183,7 +2211,9 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
      * (e.g. custom span parameters) are only reported with the span.
      *
      * With transaction_tracer.detail = 0 no segment of a function without a
-     * wraprec gets here: nr_php_instrument_func_begin does not start one.
+     * wraprec gets here, except the one of the entry call of a fiber, which
+     * is discarded in the same way: nr_php_instrument_func_begin does not
+     * start one for any other.
      */
     nr_segment_discard(&segment);
     return;
@@ -2272,10 +2302,13 @@ static inline bool nr_php_observer_call_has_no_segment(
     return false;
   }
 
-  /* Begin starts no segment without a wraprec; read it again to match. */
+  /*
+   * Begin starts no segment without a wraprec, except for the entry call of a
+   * fiber; read the wraprec again to match.
+   */
   func_wraprec = nr_php_get_wraprec(execute_data->func);
   if (NULL == func_wraprec) {
-    return true;
+    return !nr_php_observer_is_fiber_entry(execute_data);
   }
 
   /*

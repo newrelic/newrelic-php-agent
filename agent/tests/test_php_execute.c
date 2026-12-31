@@ -247,106 +247,6 @@ static void test_tt_detail_zero_root_with_wraprec(void) {
 }
 #endif /* PHP 8.0+ */
 
-#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO
-/*
- * Starts the segment of a fiber and a child of it that has ended.
- */
-static nr_segment_t* start_fiber_segment(nr_segment_t** child) {
-  nr_segment_t* fiber_segment = nr_segment_start(NRPRG(txn), NULL, NULL);
-  nr_segment_t* ended = nr_segment_start(NRPRG(txn), NULL, NULL);
-
-  *child = ended;
-  nr_segment_end(&ended);
-
-  return fiber_segment;
-}
-
-/*
- * The segment of a fiber is discarded when the fiber ends, and its children
- * move to its parent, unless it has an ID or attributes: then it is kept. A
- * kept segment is ended, and named after the function the fiber runs when
- * that is a user function.
- */
-static void test_fiber_segment_end(void) {
-  nrtxn_t* txn;
-  nr_segment_t* root;
-  nr_segment_t* fiber_segment;
-  nr_segment_t* child = NULL;
-  size_t segment_count;
-  zend_function* user_func;
-  zend_function* internal_func;
-  nrobj_t* value;
-
-  tlib_php_request_start();
-  txn = NRPRG(txn);
-  root = txn->segment_root;
-
-  tlib_php_request_eval("function fiber_segment_function() { return 1; }");
-  user_func
-      = zend_hash_str_find_ptr(EG(function_table), "fiber_segment_function",
-                               sizeof("fiber_segment_function") - 1);
-  internal_func = zend_hash_str_find_ptr(EG(function_table), "strlen",
-                                         sizeof("strlen") - 1);
-  tlib_pass_if_not_null("the user function exists", user_func);
-  tlib_pass_if_not_null("the internal function exists", internal_func);
-
-  segment_count = txn->segment_count;
-  nr_php_fiber_segment_end(NULL, user_func);
-  tlib_pass_if_size_t_equal("a NULL segment changes nothing", segment_count,
-                            txn->segment_count);
-
-  /* No ID and no attributes: discarded, the child moves to the parent. */
-  fiber_segment = start_fiber_segment(&child);
-  segment_count = txn->segment_count;
-  nr_php_fiber_segment_end(fiber_segment, user_func);
-  tlib_pass_if_size_t_equal("without an ID or attributes it is discarded",
-                            segment_count, txn->segment_count);
-  tlib_pass_if_ptr_equal("its child moves to its parent", root, child->parent);
-
-  /* The same, when the function is not known. */
-  fiber_segment = start_fiber_segment(&child);
-  segment_count = txn->segment_count;
-  nr_php_fiber_segment_end(fiber_segment, NULL);
-  tlib_pass_if_size_t_equal("with no function it is discarded as well",
-                            segment_count, txn->segment_count);
-  tlib_pass_if_ptr_equal("and its child moves to its parent", root,
-                         child->parent);
-
-  /* An ID: kept, also when the function is not known or is internal. */
-  fiber_segment = start_fiber_segment(&child);
-  fiber_segment->id = nr_strdup("0123456789abcdef");
-  segment_count = txn->segment_count;
-  nr_php_fiber_segment_end(fiber_segment, NULL);
-  tlib_pass_if_size_t_equal("with an ID and no function it is kept",
-                            segment_count + 1, txn->segment_count);
-  tlib_pass_if_ptr_equal("its child stays", fiber_segment, child->parent);
-
-  fiber_segment = start_fiber_segment(&child);
-  fiber_segment->id = nr_strdup("0123456789abcdef");
-  segment_count = txn->segment_count;
-  nr_php_fiber_segment_end(fiber_segment, internal_func);
-  tlib_pass_if_size_t_equal("with an ID and an internal function it is kept",
-                            segment_count + 1, txn->segment_count);
-
-  /* Attributes: kept and named after the user function. */
-  fiber_segment = start_fiber_segment(&child);
-  value = nro_new_string("value");
-  nr_segment_attributes_user_add(fiber_segment, NR_ATTRIBUTE_DESTINATION_SPAN,
-                                 "key", value);
-  nro_delete(value);
-  segment_count = txn->segment_count;
-  nr_php_fiber_segment_end(fiber_segment, user_func);
-  tlib_pass_if_size_t_equal("with attributes it is kept", segment_count + 1,
-                            txn->segment_count);
-  tlib_pass_if_ptr_equal("its child stays under it", fiber_segment,
-                         child->parent);
-  tlib_pass_if_true("it is named after the function", 0 != fiber_segment->name,
-                    "name=%d", fiber_segment->name);
-
-  tlib_php_request_end();
-}
-#endif /* PHP 8.1+ */
-
 static void test_php_cur_stack_depth(TSRMLS_D) {
   zval* expr;
 
@@ -501,9 +401,6 @@ void test_main(void* p NRUNUSED) {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO
   test_tt_detail_zero_user_functions();
   test_tt_detail_zero_root_with_wraprec();
-#endif
-#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO
-  test_fiber_segment_end();
 #endif
   test_txn_restart_in_callstack(TSRMLS_C);
   test_php_cur_stack_depth(TSRMLS_C);

@@ -32,19 +32,6 @@ extern void nr_php_execute_file(const zend_op_array* op_array,
 
 #if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO
 /*
- * Purpose: End the segment of a fiber (see nr_fiber_switch_observe).
- *
- * Params:  1. The segment of the fiber.
- *          2. The function the fiber runs, or NULL if it is not known.
- *
- * Notes:   The segment is discarded, and its children go to its parent,
- *          unless it has an ID or attributes. Otherwise it is ended like the
- *          segment of a user function, so it is named after the function.
- */
-extern void nr_php_fiber_segment_end(nr_segment_t* segment,
-                                     zend_function* func);
-
-/*
  * Purpose: Log information about the fiber for a given fiber context
  */
 extern void nr_fiber_show_fiber(zend_fiber_context* zfc,
