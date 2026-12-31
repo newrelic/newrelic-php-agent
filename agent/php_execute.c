@@ -1427,7 +1427,7 @@ static void nr_php_execute_enabled(NR_EXECUTE_PROTO TSRMLS_DC) {
       segment = NULL;
     }
 
-    nr_php_execute_segment_end(segment, &metadata, false TSRMLS_CC);
+    nr_php_execute_segment_end(segment, &metadata, false);
     nr_php_execute_metadata_release(&metadata);
 
     if (nrunlikely(zcaught)) {
@@ -1915,6 +1915,18 @@ static void nr_php_observer_attempt_call_cufa_handler(NR_EXECUTE_PROTO) {
   }
 }
 
+/*
+ * Purpose : Start the segment of a user function.
+ *
+ * Params  : 1. The call being started.
+ *
+ * Returns : Void.
+ *
+ * Notes   : With newrelic.transaction_tracer.detail = 0, no segment is
+ *           started for a function without a wraprec. As with PHP 7, a span
+ *           ID or custom span attributes that such a function would have used
+ *           belong to the nearest recorded function that called it.
+ */
 static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   nr_segment_t* segment = NULL;
   nrtxn_t* txn;
@@ -1943,7 +1955,46 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
      */
     nr_php_observer_attempt_call_cufa_handler(NR_EXECUTE_ORIG_ARGS);
   }
+  /*
+   * Read the wraprec on every call, also when skipping. Zend fixes a
+   * function's handlers on its first call, but a tracer can be added later
+   * (newrelic_add_custom_tracer(), call_user_func_array, frameworks), and in
+   * a worker one PHP request spans many transactions. This read is the only
+   * way a late tracer takes effect.
+   */
   wraprec = nr_php_get_wraprec(execute_data->func);
+
+  /*
+   * With transaction_tracer.detail = 0, a function without a wraprec gets no
+   * segment, as with PHP 7, with one exception: the entry function of a fiber.
+   * It gets a segment, so that the work in the fiber nests below the function
+   * that started it, as if it had been called, and the fiber always has a
+   * segment in its context. The first call after the switch that started the
+   * fiber is the entry call. func_end ends the segment when this call ends,
+   * and discards it unless it has an ID or attributes. For any other call,
+   * clear the parent of a fiber, so that the next segment in any context does
+   * not take it.
+   */
+  if (NULL == wraprec && 0 == NRINI(tt_detail)) {
+    if (nrunlikely(NRPRG_SHARED(fiber_entry_pending))) {
+      NRPRG_SHARED(fiber_entry_pending) = false;
+      txn = NRPRG(txn);
+      if (NULL != txn) {
+        segment
+            = nr_segment_start_with_idx(txn, NRPRG_SHARED(fiber_parent_segment),
+                                        txn->current_php_context_idx);
+        if (NULL != segment) {
+          NRPRG_CTX(fiber_entry_frame) = execute_data;
+          NRPRG_CTX(fiber_entry_txn_start) = nr_txn_start_time(txn);
+        }
+      }
+    }
+    NRPRG_SHARED(fiber_parent_segment) = NULL;
+    return;
+  }
+
+  /* The entry call of a fiber has a wraprec: it gets its segment below. */
+  NRPRG_SHARED(fiber_entry_pending) = false;
 
   /* Only used for the next statement: the original function can end the
    * transaction. */
@@ -2008,7 +2059,28 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   }
 }
 
+/*
+ * Purpose : Tell whether a call is the entry call of a fiber, for which
+ *           func_begin started a segment at transaction_tracer.detail = 0.
+ *
+ * Params  : 1. The call being ended.
+ *
+ * Returns : True for that call, in the transaction in which it began.
+ *
+ * Notes   : Only the address of the call is compared: it is unique while the
+ *           call is running. The transaction may have been restarted during the
+ *           call, and a new transaction can get the address of one that was
+ *           freed, so the start time of the transaction in which the segment
+ *           was started is compared to that of the current one.
+ */
+static inline bool nr_php_observer_is_fiber_entry(
+    const zend_execute_data* execute_data) {
+  return execute_data == NRPRG_CTX(fiber_entry_frame) && NULL != NRPRG(txn)
+         && nr_txn_start_time(NRPRG(txn)) == NRPRG_CTX(fiber_entry_txn_start);
+}
+
 static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
+  bool fiber_entry = false;
   int zcaught = 0;
   nr_segment_t* segment = NULL;
   nruserfn_t* wraprec = NULL;
@@ -2051,6 +2123,17 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
   }
 
   wraprec = segment->wraprec;
+
+  /*
+   * With transaction_tracer.detail = 0, a call without a wraprec has a segment
+   * only if it is the entry call of a fiber. Clear the start time, so that the
+   * segment is ended once.
+   */
+  if (NULL == wraprec && 0 == NRINI(tt_detail)
+      && nr_php_observer_is_fiber_entry(execute_data)) {
+    fiber_entry = true;
+    NRPRG_CTX(fiber_entry_txn_start) = 0;
+  }
 
   if (segment->is_exception_handler) {
     /*
@@ -2116,16 +2199,21 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
     if (nrunlikely(zcaught)) {
       zend_bailout();
     }
-  } else if ((!NRINI(tt_detail) || !(NR_OP_ARRAY->function_name))
+  } else if ((!(NR_OP_ARRAY->function_name) || fiber_entry)
              && NULL == segment->id && NULL == segment->attributes) {
     /*
-     * If there is no custom instrumentation and tt detail is not more than 0,
-     * do not record the segment, unless it must be reported. A segment that
-     * has an ID already handed out cannot be discarded: the ID may be in an
+     * If there is no custom instrumentation and the function has no name, do
+     * not record the segment, unless it must be reported. A segment that has
+     * an ID already handed out cannot be discarded: the ID may be in an
      * outgoing distributed tracing header, a log line, an error event or the
      * linking metadata, and would point to a span that is never reported.
      * A segment with attributes cannot be discarded either: the attributes
      * (e.g. custom span parameters) are only reported with the span.
+     *
+     * With transaction_tracer.detail = 0 no segment of a function without a
+     * wraprec gets here, except the one of the entry call of a fiber, which
+     * is discarded in the same way: nr_php_instrument_func_begin does not
+     * start one for any other.
      */
     nr_segment_discard(&segment);
     return;
@@ -2193,6 +2281,59 @@ void nr_php_observer_fcall_begin(zend_execute_data* execute_data) {
   return;
 }
 
+/*
+ * Purpose : Tell whether the begin hook started no segment for a call, when
+ *           transaction_tracer.detail is 0.
+ *
+ * Params  : 1. The call being ended.
+ *
+ * Returns : True when no segment was started for the call, so the current
+ *           segment belongs to a caller and must not be ended.
+ *
+ * Notes   : The caller checks the setting. With detail above 0, a function
+ *           without a wraprec has a segment, so call this only with detail 0.
+ */
+static inline bool nr_php_observer_call_has_no_segment(
+    zend_execute_data* execute_data) {
+  nruserfn_t* func_wraprec;
+  nr_segment_t* current;
+
+  if (NULL == NRPRG(txn)) {
+    return false;
+  }
+
+  /*
+   * Begin starts no segment without a wraprec, except for the entry call of a
+   * fiber; read the wraprec again to match.
+   */
+  func_wraprec = nr_php_get_wraprec(execute_data->func);
+  if (NULL == func_wraprec) {
+    return !nr_php_observer_is_fiber_entry(execute_data);
+  }
+
+  /*
+   * Unlikely: a wraprec exists before a function is called or between
+   * calls, and begin then starts a segment that carries it. A mismatch
+   * means the function got its wraprec while running (it registered itself
+   * as a tracer) or starting the segment failed: no segment was started for
+   * this call, and the current one is a caller's.
+   */
+  current = nr_php_txn_get_current_segment_php_context(NRPRG(txn));
+  return nrunlikely(NULL == current || current->wraprec != func_wraprec);
+}
+
+/*
+ * Purpose : End the segment of a user function.
+ *
+ * Params  : 1. The call being ended.
+ *           2. The return value of the call.
+ *
+ * Returns : Void.
+ *
+ * Notes   : With newrelic.transaction_tracer.detail = 0, a call for which
+ *           begin started no segment must not end one, since the current
+ *           segment is its caller's.
+ */
 void nr_php_observer_fcall_end(zend_execute_data* execute_data,
                                zval* func_return_value) {
   /*
@@ -2211,7 +2352,10 @@ void nr_php_observer_fcall_end(zend_execute_data* execute_data,
   }
 
   if (nrlikely(1 == nr_php_recording())) {
-    nr_php_instrument_func_end(NR_EXECUTE_ORIG_ARGS);
+    if (0 != NRINI(tt_detail)
+        || !nr_php_observer_call_has_no_segment(execute_data)) {
+      nr_php_instrument_func_end(NR_EXECUTE_ORIG_ARGS);
+    }
   }
 
   NRPRG_CTX(php_cur_stack_depth) -= 1;

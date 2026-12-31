@@ -560,6 +560,14 @@ newrelic.daemon.logfile = "/var/log/newrelic/newrelic-daemon.log"
 ;          deemed to be "interesting", as well as any custom functions you set
 ;          (see below). A setting of 1 will trace and time all user functions.
 ;
+;          With PHP 8.0 and later, a setting of 0 also lowers the overhead of
+;          the agent: it does not start a segment for the other user
+;          functions at all. This helps applications that make a very large
+;          number of function calls. A span ID, or custom span attributes
+;          (newrelic_add_custom_span_parameter()), that such a function would
+;          have used belong to the closest function that is shown and that
+;          called it, as they do with PHP 7.
+;
 ;          In earlier releases of the agent this was known as "top100".
 ;
 ;newrelic.transaction_tracer.detail = 1

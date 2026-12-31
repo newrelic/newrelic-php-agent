@@ -7,15 +7,14 @@
 /*DESCRIPTION
 The spanId of an error event must belong to a span that is reported, otherwise
 the error cannot be tied to the span it happened in.
-With newrelic.transaction_tracer.detail = 0 the agent drops the segments of
-user functions it has no reason to keep. The segment whose ID was given to the
-error event must not be one of them. The test reads the span ID of the current
-segment with newrelic_get_linking_metadata(), records an error with
+With newrelic.transaction_tracer.detail = 0 the agent starts no segment for a
+user function it has no reason to record, so the ID belongs to the closest
+segment of a function that is recorded. The test reads the span ID of the
+current segment with newrelic_get_linking_metadata(), records an error with
 newrelic_notice_error(), and then records a Datastore segment in the same
 function. The error event's spanId and the Datastore span's parentId are both
 expected to equal the span ID read from the linking metadata. That holds on
-every PHP version: the segment is the kept function segment with the Observer
-API, and the root segment without it.
+every PHP version: the segment is the root segment.
 */
 
 /*INI

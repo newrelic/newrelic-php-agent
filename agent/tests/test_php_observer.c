@@ -13,6 +13,7 @@ tlib_parallel_info_t parallel_info
 #include "php_call.h"
 #include "php_execute.h"
 #include "php_globals.h"
+#include "php_txn.h"
 #include "php_user_instrument_wraprec_hashmap.h"
 #include "php_wrapper.h"
 #include "nr_php_packages.h"
@@ -498,6 +499,259 @@ static void test_override_invalid_wraprec_uses_defaults(void) {
 }
 #endif
 
+#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP8.1+ */
+NR_PHP_WRAPPER(test_fiber_wrapper) {
+  NR_UNUSED_SPECIALFN;
+  (void)wraprec;
+}
+NR_PHP_WRAPPER_END
+
+/*
+ * Ends the transaction and starts another one.
+ */
+NR_PHP_WRAPPER(test_fiber_restart_txn) {
+  NR_UNUSED_SPECIALFN;
+  (void)wraprec;
+
+  nr_php_txn_end(1, 0);
+  nr_php_txn_begin(NULL, NULL);
+}
+NR_PHP_WRAPPER_END
+
+/*
+ * With transaction_tracer.detail = 0 the entry function of a fiber has no
+ * wraprec and so would get no segment, but the begin hook starts one for it:
+ * the functions recorded in the fiber are its children, and it is a child of
+ * the function that started the fiber. func_end discards it when the call that
+ * began it ends, as it has no ID or attributes, and its children move to its
+ * parent. So a function recorded in a fiber that a recorded function started
+ * in another fiber is a child of that function, as it would be if it had been
+ * called by it. Without the segment of the fiber it would be a child of the
+ * root.
+ */
+static void test_fiber_segment_parenting(void) {
+  nr_segment_t* root;
+  nr_segment_t* outer;
+  nr_segment_t* inner;
+  nrtime_t expensive_min;
+
+  tlib_php_engine_create(OBSERVER_TEST_INI "newrelic.fibers.disabled=false");
+  tlib_php_request_start();
+  /* expensive_min is 0, so every call of a function with a wraprec is kept. */
+  expensive_min = NR_PHP_PROCESS_GLOBALS(expensive_min);
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = 0;
+  NRINI(tt_detail) = 0;
+  root = NRPRG(txn)->segment_root;
+
+  tlib_php_request_eval("function fiber_inner() { return 1; }");
+  tlib_php_request_eval(
+      "function fiber_outer() {"
+      "  $fiber = new Fiber(function () { fiber_inner(); });"
+      "  $fiber->start();"
+      "}");
+  nr_php_wrap_user_function(NR_PSTR("fiber_inner"), test_fiber_wrapper);
+  nr_php_wrap_user_function(NR_PSTR("fiber_outer"), test_fiber_wrapper);
+
+  tlib_php_request_eval(
+      "$fiber = new Fiber(function () { fiber_outer(); });"
+      "$fiber->start();");
+
+  tlib_pass_if_size_t_equal("the root has one child", 1,
+                            nr_segment_children_size(&root->children));
+  outer = nr_segment_children_get(&root->children, 0);
+  tlib_pass_if_not_null("the outer function has a segment", outer);
+  if (NULL != outer) {
+    tlib_pass_if_not_null(
+        "the child of the root is the segment of the function with a wraprec",
+        outer->wraprec);
+    tlib_pass_if_size_t_equal("the outer function has one child", 1,
+                              nr_segment_children_size(&outer->children));
+    inner = nr_segment_children_get(&outer->children, 0);
+    tlib_pass_if_not_null("the inner function has a segment", inner);
+    if (NULL != inner) {
+      tlib_pass_if_ptr_equal("the inner function is a child of the outer one",
+                             outer, inner->parent);
+    }
+  }
+
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = expensive_min;
+  NRINI(tt_detail) = 1;
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+
+/*
+ * The segment of a fiber belongs to the transaction that was current when the
+ * fiber started. When that transaction ends while the fiber runs and another
+ * one starts, the segment is gone with it, and the entry call of the fiber ends
+ * in the new transaction: func_end must not end a segment of it, so the new
+ * transaction has no segment of the fiber.
+ */
+static void test_fiber_segment_transaction_restarted(void) {
+  tlib_php_engine_create(OBSERVER_TEST_INI "newrelic.fibers.disabled=false");
+  tlib_php_request_start();
+  NRINI(tt_detail) = 0;
+
+  tlib_php_request_eval("function fiber_restart() { return 1; }");
+  nr_php_wrap_user_function(NR_PSTR("fiber_restart"), test_fiber_restart_txn);
+
+  tlib_php_request_eval(
+      "$fiber = new Fiber(function () { fiber_restart(); });"
+      "$fiber->start();");
+
+  tlib_pass_if_not_null("the new transaction exists", NRPRG(txn));
+  tlib_pass_if_size_t_equal(
+      "the new transaction has no segment of the fiber", 0,
+      nr_segment_children_size(&NRPRG(txn)->segment_root->children));
+
+  NRINI(tt_detail) = 1;
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+
+/*
+ * A fiber that is suspended inside a recorded function and never resumed is
+ * unwound when it is destroyed: func_end runs for its calls, so the
+ * segment of the fiber, which has no ID or attributes, is discarded, and the
+ * segment of the function is a child of the root. No segment stays open.
+ */
+static void test_fiber_segment_never_resumed(void) {
+  nr_segment_t* root;
+  nr_segment_t* child;
+  nrtime_t expensive_min;
+
+  tlib_php_engine_create(OBSERVER_TEST_INI "newrelic.fibers.disabled=false");
+  tlib_php_request_start();
+  /* expensive_min is 0, so every call of a function with a wraprec is kept. */
+  expensive_min = NR_PHP_PROCESS_GLOBALS(expensive_min);
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = 0;
+  NRINI(tt_detail) = 0;
+  root = NRPRG(txn)->segment_root;
+
+  tlib_php_request_eval("function fiber_suspends() { Fiber::suspend(); }");
+  nr_php_wrap_user_function(NR_PSTR("fiber_suspends"), test_fiber_wrapper);
+
+  tlib_php_request_eval(
+      "$fiber = new Fiber(function () { fiber_suspends(); });"
+      "$fiber->start();"
+      "$fiber = null;");
+
+  tlib_pass_if_size_t_equal("the root has one child", 1,
+                            nr_segment_children_size(&root->children));
+  child = nr_segment_children_get(&root->children, 0);
+  tlib_pass_if_not_null("the function has a segment", child);
+  if (NULL != child) {
+    tlib_pass_if_ptr_equal("the function is a child of the root", root,
+                           child->parent);
+    tlib_pass_if_not_null("the child is the segment of the function",
+                          child->wraprec);
+  }
+  tlib_pass_if_ptr_equal(
+      "no segment is left open", root,
+      nr_php_txn_get_current_segment_php_context(NRPRG(txn)));
+
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = expensive_min;
+  NRINI(tt_detail) = 1;
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+
+/*
+ * Only the entry call of a fiber ends the segment of the fiber, whatever the
+ * fiber does while it runs: unrecorded functions that call each other, a
+ * callback that an internal function calls, and a suspend and resume between
+ * two calls. The recorded functions called in all of this are children
+ * of the root, once the segment of the fiber is discarded, and no segment is
+ * left open.
+ */
+static void test_fiber_segment_ended_by_entry_call_only(void) {
+  nr_segment_t* root;
+  size_t i;
+  nrtime_t expensive_min;
+
+  tlib_php_engine_create(OBSERVER_TEST_INI "newrelic.fibers.disabled=false");
+  tlib_php_request_start();
+  expensive_min = NR_PHP_PROCESS_GLOBALS(expensive_min);
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = 0;
+  NRINI(tt_detail) = 0;
+  root = NRPRG(txn)->segment_root;
+
+  tlib_php_request_eval("function fiber_leaf() { return 1; }");
+  tlib_php_request_eval(
+      "function fiber_unrecorded() {"
+      "  return array_map(function ($x) { fiber_leaf(); return $x; }, [1, 2]);"
+      "}");
+  nr_php_wrap_user_function(NR_PSTR("fiber_leaf"), test_fiber_wrapper);
+
+  tlib_php_request_eval(
+      "$fiber = new Fiber(function () {"
+      "  fiber_unrecorded();"
+      "  Fiber::suspend();"
+      "  fiber_unrecorded();"
+      "});"
+      "$fiber->start();"
+      "$fiber->resume();");
+
+  tlib_pass_if_size_t_equal("the root has a child for each recorded call", 4,
+                            nr_segment_children_size(&root->children));
+  for (i = 0; i < nr_segment_children_size(&root->children); i++) {
+    nr_segment_t* child = nr_segment_children_get(&root->children, i);
+
+    tlib_pass_if_not_null("the child is a segment of a recorded function",
+                          child);
+    if (NULL != child) {
+      tlib_pass_if_not_null("the child has a wraprec", child->wraprec);
+    }
+  }
+  tlib_pass_if_ptr_equal(
+      "no segment is left open", root,
+      nr_php_txn_get_current_segment_php_context(NRPRG(txn)));
+
+  NR_PHP_PROCESS_GLOBALS(expensive_min) = expensive_min;
+  NRINI(tt_detail) = 1;
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+
+/*
+ * A fiber that starts when there is no transaction, as in a worker between
+ * transactions, or when the transaction is not recording, as after
+ * newrelic_ignore_transaction(), does not leave the mark of an entry call set:
+ * no begin hook would clear it, and the first call in the next transaction
+ * would take it.
+ */
+static void test_fiber_entry_not_pending_when_not_recording(void) {
+  const char* start_fiber
+      = "$fiber = new Fiber(function () { return 1; });"
+        "$fiber->start();";
+
+  tlib_php_engine_create(OBSERVER_TEST_INI "newrelic.fibers.disabled=false");
+  tlib_php_request_start();
+  NRINI(tt_detail) = 0;
+
+  NRPRG(txn)->status.recording = 0;
+  tlib_php_request_eval(start_fiber);
+  tlib_pass_if_false(
+      "a fiber started in a transaction that is not recording "
+      "leaves no mark",
+      NRPRG_SHARED(fiber_entry_pending), "pending=%d",
+      NRPRG_SHARED(fiber_entry_pending));
+  NRPRG(txn)->status.recording = 1;
+  NRPRG_SHARED(fiber_entry_pending) = false;
+
+  nr_php_txn_end(0, 0);
+  tlib_pass_if_null("there is no transaction", NRPRG(txn));
+  tlib_php_request_eval(start_fiber);
+  tlib_pass_if_false("a fiber started without a transaction leaves no mark",
+                     NRPRG_SHARED(fiber_entry_pending), "pending=%d",
+                     NRPRG_SHARED(fiber_entry_pending));
+
+  NRINI(tt_detail) = 1;
+  tlib_php_request_end();
+  tlib_php_engine_destroy();
+}
+#endif /* PHP 8.1+ */
+
 void test_main(void* p NRUNUSED) {
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO /* PHP8.0+ */
   test_register_handlers_globally_disabled();
@@ -510,5 +764,12 @@ void test_main(void* p NRUNUSED) {
   test_override_end_only_uses_defaults();
   test_override_after_first_call_has_no_effect();
   test_override_invalid_wraprec_uses_defaults();
+#endif
+#if ZEND_MODULE_API_NO >= ZEND_8_1_X_API_NO /* PHP8.1+ */
+  test_fiber_segment_parenting();
+  test_fiber_segment_transaction_restarted();
+  test_fiber_segment_never_resumed();
+  test_fiber_segment_ended_by_entry_call_only();
+  test_fiber_entry_not_pending_when_not_recording();
 #endif
 }

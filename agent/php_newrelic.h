@@ -442,6 +442,16 @@ typedef struct _shared_globals_t {
    */
   nr_segment_t* fiber_parent_segment;
 
+  /*
+   * True from the switch that starts a new fiber until the first call in it.
+   * With transaction_tracer.detail = 0, that call is the entry call of the
+   * fiber, which gets a segment although it has no wraprec. Set only when
+   * the transaction is recording and the function of the fiber is a user
+   * function, the calls for which nr_php_instrument_func_begin runs, so that
+   * the first call clears it. See nr_php_instrument_func_begin.
+   */
+  bool fiber_entry_pending;
+
   nrframework_t
       current_framework;   // Current request framework (forced or detected)
   // Set when the agent starts instrumenting the Laravel application, and
@@ -637,6 +647,18 @@ typedef struct _ctx_globals_t {
   nr_php_objtable_t* predis_command_starts;
 
   nr_segment_t* context_root;  // Pointer to the root segment of a fiber
+
+  /*
+   * The entry call of this fiber, for which func_begin started a segment, and
+   * the start time of the transaction in which it was started. Used with
+   * transaction_tracer.detail = 0, where a function without a wraprec gets no
+   * segment, so that the work in a fiber nests below the function that started
+   * it. func_end ends the segment when it sees this call again in the same
+   * transaction: the transaction may have been restarted during the call. The
+   * pointer is only compared, never dereferenced.
+   */
+  const zend_execute_data* fiber_entry_frame;
+  nrtime_t fiber_entry_txn_start;
 
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO
   /* Without OAPI, we are able to utilize the call stack to keep track

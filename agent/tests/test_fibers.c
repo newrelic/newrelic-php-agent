@@ -383,6 +383,38 @@ static void test_free_fiber_globals_does_not_free_context_root(void) {
   tlib_php_request_end();
 }
 
+/*
+ * Verify the entry call of a fiber and the start time of its transaction are
+ * reset in the fiber snapshot regardless of what src holds. They belong to one
+ * fiber, so the copy must not inherit src's.
+ */
+static void test_copy_ctx_globals_fiber_entry_reset(void) {
+  ctx_globals_t* src;
+  ctx_globals_t* copy;
+  zend_execute_data frame;
+
+  tlib_php_request_start();
+
+  src = dummy_ctx_globals();
+  src->fiber_entry_frame = &frame;
+  src->fiber_entry_txn_start = 42;
+
+  copy = nr_fiber_copy_ctx_globals(src);
+
+  tlib_pass_if_not_null("copy returns a non-NULL pointer", copy);
+  tlib_pass_if_null("fiber_entry_frame is reset to NULL",
+                    copy->fiber_entry_frame);
+  tlib_pass_if_time_equal("fiber_entry_txn_start is reset to 0", 0,
+                          copy->fiber_entry_txn_start);
+
+  free_ctx_globals_copy(copy);
+  src->fiber_entry_frame = NULL;
+  src->fiber_entry_txn_start = 0;
+  free_ctx_globals(src);
+
+  tlib_php_request_end();
+}
+
 static void test_copy_ctx_globals_null_src(void) {
   tlib_php_request_start();
 
@@ -727,6 +759,7 @@ void test_main(void* p NRUNUSED) {
   test_copy_ctx_globals();
   test_copy_ctx_globals_null_strings();
   test_copy_ctx_globals_context_root_reset();
+  test_copy_ctx_globals_fiber_entry_reset();
   test_copy_ctx_globals_null_src();
   test_free_fiber_globals_null_paths();
   test_free_fiber_globals_does_not_free_context_root();
