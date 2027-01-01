@@ -1984,8 +1984,7 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
             = nr_segment_start_with_idx(txn, NRPRG_SHARED(fiber_parent_segment),
                                         txn->current_php_context_idx);
         if (NULL != segment) {
-          NRPRG_CTX(fiber_entry_frame) = execute_data;
-          NRPRG_CTX(fiber_entry_txn_start) = nr_txn_start_time(txn);
+          segment->frame = execute_data;
         }
       }
     }
@@ -2007,6 +2006,10 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   if (nrunlikely(NULL == segment)) {
     nrl_verbosedebug(NRL_AGENT, "Error starting segment.");
     return;
+  }
+
+  if (0 == NRINI(tt_detail)) {
+    segment->frame = execute_data;
   }
 
   if (NULL == wraprec) {
@@ -2059,26 +2062,6 @@ static void nr_php_instrument_func_begin(NR_EXECUTE_PROTO) {
   }
 }
 
-/*
- * Purpose : Tell whether a call is the entry call of a fiber, for which
- *           func_begin started a segment at transaction_tracer.detail = 0.
- *
- * Params  : 1. The call being ended.
- *
- * Returns : True for that call, in the transaction in which it began.
- *
- * Notes   : Only the address of the call is compared: it is unique while the
- *           call is running. The transaction may have been restarted during the
- *           call, and a new transaction can get the address of one that was
- *           freed, so the start time of the transaction in which the segment
- *           was started is compared to that of the current one.
- */
-static inline bool nr_php_observer_is_fiber_entry(
-    const zend_execute_data* execute_data) {
-  return execute_data == NRPRG_CTX(fiber_entry_frame) && NULL != NRPRG(txn)
-         && nr_txn_start_time(NRPRG(txn)) == NRPRG_CTX(fiber_entry_txn_start);
-}
-
 static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
   bool fiber_entry = false;
   int zcaught = 0;
@@ -2129,10 +2112,8 @@ static void nr_php_instrument_func_end(NR_EXECUTE_PROTO) {
    * only if it is the entry call of a fiber. Clear the start time, so that the
    * segment is ended once.
    */
-  if (NULL == wraprec && 0 == NRINI(tt_detail)
-      && nr_php_observer_is_fiber_entry(execute_data)) {
+  if (NULL == wraprec && 0 == NRINI(tt_detail)) {
     fiber_entry = true;
-    NRPRG_CTX(fiber_entry_txn_start) = 0;
   }
 
   if (segment->is_exception_handler) {
@@ -2295,7 +2276,6 @@ void nr_php_observer_fcall_begin(zend_execute_data* execute_data) {
  */
 static inline bool nr_php_observer_call_has_no_segment(
     zend_execute_data* execute_data) {
-  nruserfn_t* func_wraprec;
   nr_segment_t* current;
 
   if (NULL == NRPRG(txn)) {
@@ -2306,20 +2286,8 @@ static inline bool nr_php_observer_call_has_no_segment(
    * Begin starts no segment without a wraprec, except for the entry call of a
    * fiber; read the wraprec again to match.
    */
-  func_wraprec = nr_php_get_wraprec(execute_data->func);
-  if (NULL == func_wraprec) {
-    return !nr_php_observer_is_fiber_entry(execute_data);
-  }
-
-  /*
-   * Unlikely: a wraprec exists before a function is called or between
-   * calls, and begin then starts a segment that carries it. A mismatch
-   * means the function got its wraprec while running (it registered itself
-   * as a tracer) or starting the segment failed: no segment was started for
-   * this call, and the current one is a caller's.
-   */
   current = nr_php_txn_get_current_segment_php_context(NRPRG(txn));
-  return nrunlikely(NULL == current || current->wraprec != func_wraprec);
+  return NULL == current || current->frame != execute_data;
 }
 
 /*

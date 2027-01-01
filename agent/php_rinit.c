@@ -158,8 +158,6 @@ PHP_RINIT_FUNCTION(newrelic) {
   NRPRG_SHARED(current_php_context) = NULL;
   NRPRG_SHARED(fiber_parent_segment) = NULL;
   NRPRG_SHARED(fiber_entry_pending) = false;
-  NRPRG_CTX(fiber_entry_frame) = NULL;
-  NRPRG_CTX(fiber_entry_txn_start) = 0;
 
   /*
    * Pre-OAPI, this variables were kept on the call stack and

@@ -648,18 +648,6 @@ typedef struct _ctx_globals_t {
 
   nr_segment_t* context_root;  // Pointer to the root segment of a fiber
 
-  /*
-   * The entry call of this fiber, for which func_begin started a segment, and
-   * the start time of the transaction in which it was started. Used with
-   * transaction_tracer.detail = 0, where a function without a wraprec gets no
-   * segment, so that the work in a fiber nests below the function that started
-   * it. func_end ends the segment when it sees this call again in the same
-   * transaction: the transaction may have been restarted during the call. The
-   * pointer is only compared, never dereferenced.
-   */
-  const zend_execute_data* fiber_entry_frame;
-  nrtime_t fiber_entry_txn_start;
-
 #if ZEND_MODULE_API_NO >= ZEND_8_0_X_API_NO
   /* Without OAPI, we are able to utilize the call stack to keep track
    * of the previous hooks. With OAPI, we can no longer do this so

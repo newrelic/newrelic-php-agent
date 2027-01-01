@@ -259,6 +259,7 @@ typedef struct _nr_segment_t {
                     wraprec lookups */
   int is_exception_handler; /* 1 if segment is associated with exception
                                handler, 0 otherwise */
+  const void* frame; /* the call that started the segment, only compared */
 #endif
 
 } nr_segment_t;
